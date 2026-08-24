@@ -45,4 +45,54 @@ describe('Tab Store', () => {
     expect(tabs.tabs).toEqual([])
     expect(tabs.homeRouteName).toBeNull()
   })
+
+  it('removes revoked dynamic tabs and KeepAlive names when authorization changes', () => {
+    const tabs = useTabStore()
+    tabs.addTab(routeStub('dyn:dashboard', '/dashboard', 'Dashboard'))
+    tabs.addTab(routeStub('dyn:system-user', '/system/user', 'Users'))
+    tabs.addTab(routeStub('static:help', '/help', 'Help'))
+
+    expect(tabs.activeKey).toBe('/help')
+    expect(tabs.cachedViews).toEqual(['dyn:dashboard', 'dyn:system-user', 'static:help'])
+
+    tabs.reconcileDynamicRoutes([{ name: 'dyn:dashboard', path: '/dashboard' }], 'dyn:dashboard')
+
+    expect(tabs.tabs.map((tab) => tab.name)).toEqual(['dyn:dashboard', 'static:help'])
+    expect(tabs.cachedViews).toEqual(['dyn:dashboard', 'static:help'])
+    expect(tabs.tabs.find((tab) => tab.name === 'dyn:dashboard')?.closable).toBe(false)
+    expect(tabs.activeKey).toBe('/help')
+
+    tabs.removeTab('/help')
+    tabs.addTab(routeStub('dyn:system-user', '/system/user', 'Users'))
+    expect(tabs.activeKey).toBe('/system/user')
+
+    tabs.reconcileDynamicRoutes([{ name: 'dyn:dashboard', path: '/dashboard' }], 'dyn:dashboard')
+    expect(tabs.activeKey).toBe('/dashboard')
+  })
+
+  it('removes an old tab when an authorized route keeps its name but changes path', () => {
+    const tabs = useTabStore()
+    tabs.addTab(routeStub('dyn:dashboard', '/old-dashboard', 'Dashboard'))
+
+    tabs.reconcileDynamicRoutes(
+      [{ name: 'dyn:dashboard', path: '/new-dashboard' }],
+      'dyn:dashboard'
+    )
+
+    expect(tabs.tabs).toEqual([])
+    expect(tabs.cachedViews).toEqual([])
+    expect(tabs.activeKey).toBe('')
+  })
+
+  it('keeps an authorized tab across case and trailing-slash differences', () => {
+    const tabs = useTabStore()
+    tabs.addTab(routeStub('dyn:dashboard', '/dashboard/', 'Dashboard'))
+
+    tabs.reconcileDynamicRoutes([{ name: 'dyn:dashboard', path: '/Dashboard' }], 'dyn:dashboard')
+
+    expect(tabs.tabs).toHaveLength(1)
+    expect(tabs.tabs[0]?.name).toBe('dyn:dashboard')
+    expect(tabs.tabs[0]?.closable).toBe(false)
+    expect(tabs.activeKey).toBe('/dashboard/')
+  })
 })

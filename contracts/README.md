@@ -16,7 +16,7 @@
 - **双提交 CSRF**：刷新与注销必须同时提供可读 `koi_csrf` Cookie 和 `X-CSRF-Token` Header，服务端需验证两者相等且属于当前会话。
 - **注销浏览器会话**：`/auth/logout` 必须校验上述双提交 CSRF，并允许通过当前 Bearer 或当前 Refresh Cookie 识别会话，以覆盖其他标签页已轮换 Bearer 的场景；成功后必须撤销 Access/Refresh 凭证并清除会话 Cookie。
 - **显式声明安全策略**：在契约中明确声明接口的认证与 CSRF 要求。公开无需认证的接口应显式声明 `security: []`。
-- **菜单必须可执行**：动态菜单使用互斥的叶子/容器联合类型。叶子必须声明非空 `component` 且没有 `children`；容器必须声明至少一个 `children`，可选声明布局组件。分支专属字段直接定义在各自 Schema 中，保证 Orval 生成类型保持精确。运行时仍会拒绝显式空子节点，并在权限过滤后重新验证空容器和 redirect。
+- **菜单必须可执行**：动态菜单使用互斥的叶子/容器联合类型。叶子必须声明非空 `component` 且没有 `children`；容器必须声明至少一个 `children`，可选声明布局组件。菜单 `path` 只接受可选前导斜杠、非空 ASCII unreserved 段组成的具体路径；参数、通配符、百分号编码、query/hash 分隔符、空段与点段不属于本契约。分支专属字段直接定义在各自 Schema 中，保证 Orval 生成类型保持精确。运行时仍会拒绝显式空子节点，并在权限过滤后重新验证空容器、路径和 redirect。
 - **避免在路径中硬编码网关前缀**：不要在 path 中硬编码 `/api/v1`。OpenAPI `servers` 与 `VITE_API_BASE_URL` 统一描述默认 `/api/v1` Base URL，生成操作继续使用 `/auth/...` 相对路径，Mutator 不负责拼接版本号。
 
 ## 代码生成

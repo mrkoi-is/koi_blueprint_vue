@@ -151,6 +151,46 @@ describe('dynamic route registry', () => {
     expect(router.hasRoute('dyn:system')).toBe(true)
     expect(hasDynamicRoutes(router)).toBe(true)
   })
+
+  it('quarantines an earlier route when partial-batch rollback also fails', () => {
+    const router = createRouterStub()
+    const routes = [
+      { path: '/dashboard', name: 'dyn:dashboard' },
+      { path: '/system', name: 'dyn:system' }
+    ] as RouteRecordRaw[]
+    const addRoute = vi.mocked(router.addRoute)
+    const originalImplementation = addRoute.getMockImplementation()
+    if (!originalImplementation) throw new Error('Router stub is missing addRoute implementation')
+
+    addRoute
+      .mockImplementationOnce(() => () => {
+        throw new Error('router rollback failed')
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('router add failed')
+      })
+      .mockImplementation(originalImplementation)
+
+    expect(() => addDynamicRoutes(router, routes)).toThrowError(
+      expect.objectContaining({
+        name: 'AggregateError',
+        message: 'Failed to add dynamic routes and roll back 1 route(s)'
+      })
+    )
+    expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(false)
+    expect(hasDynamicRoutes(router)).toBe(false)
+    expect(hasPendingRouteRemovals(router)).toBe(true)
+
+    vi.mocked(router.hasRoute).mockReturnValueOnce(true)
+    resetDynamicRoutes(router)
+
+    expect(router.removeRoute).toHaveBeenCalledWith('dyn:dashboard')
+    expect(hasPendingRouteRemovals(router)).toBe(false)
+
+    addDynamicRoutes(router, routes)
+    expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:system')).toBe(true)
+  })
 })
 
 describe('dynamic route generation', () => {
@@ -445,5 +485,57 @@ describe('dynamic route generation', () => {
     expect(() => generateDynamicRoutes(menus, [])).toThrow(
       'Duplicate dynamic route path "/Dashboard"'
     )
+  })
+
+  it('rejects parameterized menu paths before they can become an unusable landing route', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: 'users/:id',
+        name: 'user-by-id',
+        title: 'User by id',
+        component: 'system/views/UserListView'
+      }
+    ]
+
+    expect(() => generateDynamicRoutes(menus, [])).toThrow('not a supported concrete menu path')
+  })
+
+  it('rejects wildcard menu paths before they can conflict with the static catch-all', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: ':anything(.*)*',
+        name: 'dynamic-catch-all',
+        title: 'Dynamic catch all',
+        component: 'dashboard/views/DashboardView'
+      }
+    ]
+
+    expect(() => generateDynamicRoutes(menus, [], ['/:pathMatch(.*)*'])).toThrow(
+      'not a supported concrete menu path'
+    )
+  })
+
+  it.each([
+    'reports?scope=all',
+    'reports#latest',
+    'reports//daily',
+    '../admin',
+    'reports/../admin',
+    'reports/%2e/admin',
+    'reports/%2E%2E/login'
+  ])('rejects non-concrete menu path %s', (path) => {
+    expect(() =>
+      generateDynamicRoutes(
+        [
+          {
+            path,
+            name: 'invalid-path',
+            title: 'Invalid path',
+            component: 'dashboard/views/DashboardView'
+          }
+        ],
+        []
+      )
+    ).toThrow('not a supported concrete menu path')
   })
 })

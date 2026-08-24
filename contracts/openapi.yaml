@@ -261,6 +261,8 @@ components:
         path:
           type: string
           minLength: 1
+          pattern: '^(?!/?(?:\.{1,2})(?:/|$))(?!.*\/(?:\.{1,2})(?:/|$))/?[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$'
+          description: A concrete menu path made from non-empty ASCII unreserved segments with an optional leading slash. Parameters, wildcards, percent encoding, query/hash delimiters, empty segments, and dot segments are not supported.
         name:
           type: string
           minLength: 1
@@ -292,6 +294,8 @@ components:
         path:
           type: string
           minLength: 1
+          pattern: '^(?!/?(?:\.{1,2})(?:/|$))(?!.*\/(?:\.{1,2})(?:/|$))/?[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$'
+          description: A concrete menu path made from non-empty ASCII unreserved segments with an optional leading slash. Parameters, wildcards, percent encoding, query/hash delimiters, empty segments, and dot segments are not supported.
         name:
           type: string
           minLength: 1

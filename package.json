@@ -4,6 +4,18 @@
   "description": "An enterprise-ready Vue 3 frontend scaffold built around Domain-Driven Design.",
   "author": "mrkoi",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mrkoi-is/koi_blueprint_vue.git"
+  },
+  "homepage": "https://github.com/mrkoi-is/koi_blueprint_vue#readme",
+  "bugs": {
+    "url": "https://github.com/mrkoi-is/koi_blueprint_vue/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "private": false,
   "type": "module",
   "files": [

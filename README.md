@@ -48,6 +48,10 @@ npm run preview
 
 在升级依赖包或 Node.js 运行时之前，请参阅 [依赖与 Node.js 策略](docs/dependency-policy.md)。
 
+### npm 发布形态
+
+`koi-blueprint-vue` 的公开 npm 包用于分发完整、可审计的脚手架源码快照，不是供业务应用作为运行时依赖导入的组件库或 CLI，因此不声明 `main`、`exports` 或 `bin`。包内容由 `package.json#files` 与 `npm run package:verify` 锁定。npm 打包规范不会携带 `package-lock.json`；需要可复现运行或二次开发时，应检出对应的 Git tag 并按上面的 Node.js 版本要求执行 `npm ci`，不能把 registry 压缩包当作锁定依赖的仓库 checkout。
+
 ## 命令脚本
 
 | 脚本命令                 | 用途说明                                                |
@@ -102,7 +106,7 @@ src/
 - 默认保持可注入的 Refresh Handler 与完整会话失效 Handler，受保护请求通过 session epoch 隔离旧会话响应；除非项目明确切换至 [可选的 `axios-auth-refresh` 集成方案](docs/optional-axios-auth-refresh.md)，刷新机制必须保持单一所有者。
 - 登录、刷新与登出均通过 Web Locks 跨标签独占事务修改共享 Cookie；生产环境必须使用支持 Web Locks 的现代浏览器并通过 HTTPS 提供安全上下文。API 不可用时，登录/刷新在 HTTP 请求前安全失败，登出仍立即清理本地状态但不发送无锁远程请求。同一 Auth Store 的重叠登录只允许发出一个 HTTP 请求，冷会话并发恢复共享同一 Promise。
 - 显式登录通过原子会话替换接纳新 Token，必须保留登录响应写入的 Refresh/CSRF Cookie；认证提交、登录后导航与菜单初始化分别处理，菜单暂时不可用时进入可重试的错误页而不是误报凭据失败。
-- 动态菜单叶子必须声明组件且不得携带 `children`，容器必须声明非空子节点；显式空子节点会安全失败，角色过滤后会重新校验容器与 redirect。路由批量注册失败时会回滚已添加项，侧栏递归渲染任意契约深度。并发菜单初始化共享单一 Promise，提交结果前同时校验 principal、session epoch 与授权代次。
+- 动态菜单叶子必须声明组件且不得携带 `children`，容器必须声明非空子节点；菜单路径必须是可选前导斜杠、非空 ASCII unreserved 段组成的具体路径，不支持参数、通配符、百分号编码、query/hash 分隔符、空段或点段。显式空子节点会安全失败，角色过滤后会重新校验容器与 redirect。动态路由 name 与完整 path 必须在全树唯一，且不得占用静态具体路径。路由批量注册失败时会回滚已添加项；回滚或卸载失败的物理记录会被隔离追踪，不能进入 active 授权。权限树替换失败时仅在旧树完整恢复后保留旧描述，否则清空菜单、landing、Tabs 与缓存并在下次重试重新拉取。成功替换后按 route name 与 Vue Router 默认大小写不敏感、非 strict 的路径语义删除已撤权或已改址的 Tabs/KeepAlive。侧栏递归渲染任意契约深度，并发菜单初始化共享单一 Promise，提交结果前同时校验 principal、session epoch 与授权代次。
 - API 客户端在实例创建时冻结可信来源。跨来源绝对 URL 或请求级外域 `baseURL` 覆盖均不携带 Authorization、CSRF、Cookie，也不参与主 API 的刷新、失效、跳转或全局通知生命周期。
 - 用户明确登出时先把远程撤销排入认证 Cookie 锁队列，再立即清除可见授权状态，并以已验证的 localStorage 加 400 天 SameSite Cookie 记录非敏感 logout intent；跨标签页同步失效并跳转登录页。新登录会排在旧注销响应及其 Cookie 清理之后，避免旧响应删除新会话。远程注销使用预先保留的 Bearer 与取得锁时的最新 CSRF，并允许后端在其他标签已轮换 Bearer 时通过当前 Refresh Cookie+CSRF 撤销浏览器会话。显式登录成功后才移除标记并重新启用刷新。
 - Orval 通过 `override.operations` 为登录、刷新与登出选择显式 Mutator 策略，避免依赖 URL 字符串推断。
@@ -156,7 +160,7 @@ npm run test
 | [OpenAPI 契约编写指南](contracts/README.md)                   | 契约编写准则与代码生成工作流。                       |
 | [依赖与 Node.js 策略](docs/dependency-policy.md)              | Node 24 运行基线、依赖升级流程与安全审计门禁。       |
 | [可选 auth-refresh 集成](docs/optional-axios-auth-refresh.md) | 替代的 JWT 拦截器集成方案指南。                      |
-| [变更日志](CHANGELOG.md)                                      | 未发布版本的功能特性、变更与迁移记录。               |
+| [变更日志](CHANGELOG.md)                                      | 版本变更、迁移与发布验证记录。                       |
 
 ## 项目主要目录与文件说明
 

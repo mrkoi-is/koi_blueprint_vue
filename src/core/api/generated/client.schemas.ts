@@ -42,7 +42,11 @@ export interface RefreshResponse {
  * A renderable menu leaf. Leaf nodes must resolve a Vue component.
  */
 export interface MenuLeafItem {
-  /** @minLength 1 */
+  /**
+   * A concrete menu path made from non-empty ASCII unreserved segments with an optional leading slash. Parameters, wildcards, percent encoding, query/hash delimiters, empty segments, and dot segments are not supported.
+   * @minLength 1
+   * @pattern ^(?!/?(?:\.{1,2})(?:/|$))(?!.*\/(?:\.{1,2})(?:/|$))/?[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$
+   */
   path: string
   /** @minLength 1 */
   name: string
@@ -64,7 +68,11 @@ export type MenuItem = MenuLeafItem | MenuContainerItem
  * A menu container with at least one child route.
  */
 export interface MenuContainerItem {
-  /** @minLength 1 */
+  /**
+   * A concrete menu path made from non-empty ASCII unreserved segments with an optional leading slash. Parameters, wildcards, percent encoding, query/hash delimiters, empty segments, and dot segments are not supported.
+   * @minLength 1
+   * @pattern ^(?!/?(?:\.{1,2})(?:/|$))(?!.*\/(?:\.{1,2})(?:/|$))/?[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$
+   */
   path: string
   /** @minLength 1 */
   name: string

@@ -17,7 +17,8 @@ import {
   addDynamicRoutes,
   resetDynamicRoutes,
   hasDynamicRoutes,
-  resolveLandingRouteName
+  resolveLandingRouteName,
+  getDynamicRouteTargets
 } from '@/core/router/dynamic'
 import { buildMenuTree, type MenuItem as NavigationMenuItem } from '@/core/router/menu'
 import { staticMenus } from '@/core/router/static-routes'
@@ -126,10 +127,7 @@ const staticRoutePathsByRouter = new WeakMap<Router, string[]>()
 function getStaticRoutePaths(router: Router): string[] {
   let paths = staticRoutePathsByRouter.get(router)
   if (!paths) {
-    paths = router
-      .getRoutes()
-      .map((record) => record.path)
-      .filter((path) => !path.includes(':') && !path.includes('*'))
+    paths = router.getRoutes().map((record) => record.path)
     staticRoutePathsByRouter.set(router, paths)
   }
   return paths
@@ -197,17 +195,21 @@ export const useAuthStore = defineStore('modules/auth', () => {
     }
   }
 
-  function clearAuthorizationState(router?: Router): void {
-    authorizationGeneration += 1
-    const targetRouter = router ?? activeRouter
+  function clearAuthorizationDescriptors(): void {
     rawMenus.value = []
     landingRouteName.value = null
-    if (targetRouter) {
-      runCleanupStep('dynamic routes', () => resetDynamicRoutes(targetRouter))
-    }
     runCleanupStep('tabs', () => tabStore.reset())
     runCleanupStep('menu storage', () => storage.remove(MENU_STORAGE_KEY))
     runCleanupStep('menu principal storage', () => storage.remove(MENU_PRINCIPAL_KEY))
+  }
+
+  function clearAuthorizationState(router?: Router): void {
+    authorizationGeneration += 1
+    const targetRouter = router ?? activeRouter
+    clearAuthorizationDescriptors()
+    if (targetRouter) {
+      runCleanupStep('dynamic routes', () => resetDynamicRoutes(targetRouter))
+    }
   }
 
   function persistSession(
@@ -342,11 +344,12 @@ export const useAuthStore = defineStore('modules/auth', () => {
         throw new Error('Authorization menu contains no visible landing route.')
       }
 
-      // 原子替换：先卸载旧树再注册新树；新树注册失败时回滚旧树，
-      // 保持 Router 与菜单、landing、Tabs 描述的状态一致。
+      // 原子替换：先卸载旧树再注册新树；卸载或注册失败时均尝试回滚旧树，
+      // 保持 Router 与菜单、landing、Tabs 描述的状态一致。旧树无法完整恢复时
+      // 清空描述状态，确保后续重试重新拉取菜单，而不是从缓存激活陈旧授权。
       const previousMenus = rawMenus.value
-      resetDynamicRoutes(router)
       try {
+        resetDynamicRoutes(router)
         addDynamicRoutes(router, routes)
       } catch (error) {
         if (previousMenus.length > 0) {
@@ -356,12 +359,15 @@ export const useAuthStore = defineStore('modules/auth', () => {
               generateDynamicRoutes(previousMenus, user.value.roles, reservedPaths)
             )
           } catch (rollbackCause) {
+            clearAuthorizationDescriptors()
             throw new AggregateError(
               [error, rollbackCause],
               'Failed to replace dynamic routes and restore the previous tree',
               { cause: rollbackCause }
             )
           }
+        } else {
+          clearAuthorizationDescriptors()
         }
         throw error
       }
@@ -371,7 +377,7 @@ export const useAuthStore = defineStore('modules/auth', () => {
       if (currentPrincipal.value) storage.set(MENU_PRINCIPAL_KEY, currentPrincipal.value)
 
       landingRouteName.value = landing
-      tabStore.setHomeRouteName(landing)
+      tabStore.reconcileDynamicRoutes(getDynamicRouteTargets(routes), landing)
     })()
     const wrapped = pending.finally(() => {
       if (dynamicRouteLoad?.promise === wrapped) dynamicRouteLoad = undefined

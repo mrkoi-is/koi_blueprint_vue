@@ -23,6 +23,13 @@ const viewModules = import.meta.glob('../../modules/**/views/**/*.vue')
 const DYNAMIC_ROUTE_PREFIX = 'dyn:'
 
 /**
+ * 菜单路由只接受可直接导航/刷新的具体 URL path：可选前导斜杠、非空 ASCII unreserved 段，
+ * 不接受参数、通配符、query/hash 分隔符、空段或 `.`/`..` 点段。
+ */
+const CONCRETE_MENU_PATH_PATTERN =
+  /^(?!\/?(?:\.{1,2})(?:\/|$))(?!.*\/(?:\.{1,2})(?:\/|$))\/?[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/
+
+/**
  * 每个 Router 实例各自维护动态路由注册表。
  *
  * HMR、单元测试或多应用挂载可能同时存在多个 Router。使用模块级全局 Set 会让后创建的
@@ -91,6 +98,25 @@ function resolveRoutePath(parentPath: string, path: string): string {
   if (path.startsWith('/')) return `/${path.split('/').filter(Boolean).join('/')}`
 
   return `/${[...parentPath.split('/'), ...path.split('/')].filter(Boolean).join('/')}`
+}
+
+export interface DynamicRouteTarget {
+  name: string
+  path: string
+}
+
+/** 返回路由树中全部命名路由及其完整路径，供授权相关 UI 状态按新树精确收敛。 */
+export function getDynamicRouteTargets(
+  routes: RouteRecordRaw[],
+  parentPath = ''
+): DynamicRouteTarget[] {
+  const targets: DynamicRouteTarget[] = []
+  for (const route of routes) {
+    const path = resolveRoutePath(parentPath, route.path)
+    if (typeof route.name === 'string') targets.push({ name: route.name, path })
+    if (route.children?.length) targets.push(...getDynamicRouteTargets(route.children, path))
+  }
+  return targets
 }
 
 function buildDynamicRoutes(
@@ -237,6 +263,9 @@ export function addDynamicRoutes(
       try {
         addedRoute.remove()
       } catch (rollbackCause) {
+        // remove 回调抛错时无法判断路由是否仍物理存在。将其按最坏情况隔离追踪；
+        // active 尚未提交，因此守卫会 fail-closed，后续 reset/add 可安全重试清理。
+        registry.pendingRemoval.add(addedRoute.name)
         rollbackErrors.push(
           new Error(`Failed to roll back dynamic route "${addedRoute.name}"`, {
             cause: rollbackCause
@@ -334,7 +363,8 @@ export function resolveLandingRouteName(routes: RouteRecordRaw[]): string | unde
 }
 
 /**
- * 校验动态路由树的 name 与解析后完整 path 在全树范围内唯一，且不与静态路由冲突。
+ * 校验动态路由树只使用无参数具体路径，name 与解析后完整 path 在全树范围内唯一，
+ * 且不与静态路由冲突。
  *
  * 后端菜单契约不保证唯一性；重复 name 会被 Vue Router 静默覆盖，重复 path 会造成
  * 匹配歧义，二者都属于坏契约，必须 fail-closed 抛错而不是降级放行。
@@ -342,7 +372,7 @@ export function resolveLandingRouteName(routes: RouteRecordRaw[]): string | unde
  *
  * @param routes - 待校验的动态路由树
  * @param parentPath - 父级路径前缀（递归内部使用）
- * @param reservedPaths - 静态路由保留路径（如 `/login`、`/403`），动态路由不得占用
+ * @param reservedPaths - 静态路由保留路径/matcher（如 `/login`、`/:pathMatch(.*)*`）
  */
 export function assertUniqueRouteNamesAndPaths(
   routes: RouteRecordRaw[],
@@ -358,6 +388,12 @@ export function assertUniqueRouteNamesAndPaths(
       const name = route.name as string
       const fullPath = resolveRoutePath(basePath, route.path)
       const pathKey = fullPath.toLowerCase()
+
+      if (!CONCRETE_MENU_PATH_PATTERN.test(route.path)) {
+        throw new Error(
+          `Dynamic route path "${fullPath}" ("${name}") is not a supported concrete menu path`
+        )
+      }
 
       const nameOwner = seenNames.get(name)
       if (nameOwner !== undefined) {

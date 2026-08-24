@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type { Router } from 'vue-router'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import {
   clearAuthState,
   clearLogoutCredentials,
@@ -14,6 +14,7 @@ import {
 } from '@/core/api'
 import { authApi } from '@/modules/auth/api'
 import { useAuthStore } from '@/modules/auth/store'
+import { registerRouterGuards } from '@/core/router/guards'
 import { useTabStore } from '@/core/store/tabs'
 import {
   hasDynamicRoutes,
@@ -638,6 +639,125 @@ describe('Auth Store', () => {
     expect(store.landingRouteName).toBe('dyn:dashboard')
   })
 
+  it('restores the previous route tree when unloading it fails partway', async () => {
+    const router = createRouterStub()
+    vi.mocked(router.addRoute).mockImplementation(() => vi.fn())
+    vi.mocked(router.hasRoute).mockReturnValue(true)
+    const previousMenus = [
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        title: 'Dashboard',
+        component: 'dashboard/views/DashboardView'
+      },
+      {
+        path: 'audit',
+        name: 'audit',
+        title: 'Audit',
+        component: 'dashboard/views/DashboardView'
+      }
+    ]
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce(previousMenus)
+    const store = useAuthStore()
+    store.user = mockUser
+    store.accessToken = 'memory-token'
+    await store.loadDynamicRoutes(router)
+
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce([
+      {
+        path: 'system',
+        name: 'system',
+        title: 'System',
+        component: 'system/views/UserListView'
+      }
+    ])
+    vi.mocked(router.removeRoute)
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new Error('router removal failed')
+      })
+      .mockImplementation(() => undefined)
+
+    await expect(store.loadDynamicRoutes(router, true)).rejects.toThrow(
+      'Failed to remove 1 dynamic route(s)'
+    )
+
+    // 失败的旧路由先进入隔离，再清理并与已卸载的同伴一起完整恢复。
+    expect(router.removeRoute).toHaveBeenCalledTimes(3)
+    expect(hasPendingRouteRemovals(router)).toBe(false)
+    expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:audit')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:system')).toBe(false)
+    expect(store.rawMenus).toEqual(previousMenus)
+    expect(store.landingRouteName).toBe('dyn:dashboard')
+  })
+
+  it('clears cached authorization descriptors when the previous tree cannot be restored', async () => {
+    const router = createRouterStub()
+    vi.mocked(router.addRoute).mockImplementation(() => vi.fn())
+    vi.mocked(router.hasRoute).mockReturnValue(true)
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce([
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        title: 'Dashboard',
+        component: 'dashboard/views/DashboardView'
+      }
+    ])
+    const store = useAuthStore()
+    const tabs = useTabStore()
+    store.user = mockUser
+    store.accessToken = 'memory-token'
+    await store.loadDynamicRoutes(router)
+    tabs.addTab({
+      fullPath: '/dashboard',
+      path: '/dashboard',
+      name: 'dyn:dashboard',
+      meta: { title: 'Dashboard' },
+      query: {}
+    } as never)
+
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce([
+      {
+        path: 'system',
+        name: 'system',
+        title: 'System',
+        component: 'system/views/UserListView'
+      }
+    ])
+    vi.mocked(storage.remove).mockClear()
+    vi.mocked(router.removeRoute).mockImplementation(() => {
+      throw new Error('router removal failed')
+    })
+
+    await expect(store.loadDynamicRoutes(router, true)).rejects.toThrow(
+      'Failed to replace dynamic routes and restore the previous tree'
+    )
+
+    expect(hasDynamicRoutes(router)).toBe(false)
+    expect(hasPendingRouteRemovals(router)).toBe(true)
+    expect(store.rawMenus).toEqual([])
+    expect(store.landingRouteName).toBeNull()
+    expect(tabs.tabs).toEqual([])
+    expect(storage.remove).toHaveBeenCalledTimes(2)
+    expect(storage.remove).toHaveBeenCalledWith('auth:menus')
+    expect(storage.remove).toHaveBeenCalledWith('auth:menus:principal')
+
+    // 描述已清空，下一次普通重试必须重新请求菜单，而不能从旧缓存恢复。
+    vi.mocked(router.removeRoute).mockImplementation(() => undefined)
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce([
+      {
+        path: 'system',
+        name: 'system',
+        title: 'System',
+        component: 'system/views/UserListView'
+      }
+    ])
+    await store.loadDynamicRoutes(router)
+    expect(authApi.fetchMenus).toHaveBeenCalledTimes(3)
+    expect(isDynamicRouteRegistered(router, 'dyn:system')).toBe(true)
+  })
+
   it('serializes a forced reload behind an in-flight normal load', async () => {
     let resolveFirst: ((menus: never) => void) | undefined
     const firstMenus = [
@@ -740,6 +860,82 @@ describe('Auth Store', () => {
     expect(hasPendingRouteRemovals(router)).toBe(false)
     expect(isDynamicRouteRegistered(router, 'dyn:system')).toBe(true)
     expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(false)
+    errorSpy.mockRestore()
+  })
+
+  it('keeps a failed-removal high-privilege URL unreachable after switching to a lower-privilege session', async () => {
+    const EmptyView = { template: '<div />' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', name: 'layout-root', component: EmptyView, children: [] },
+        {
+          path: '/login',
+          name: 'login',
+          component: EmptyView,
+          meta: { requiresAuth: false }
+        },
+        {
+          path: '/503',
+          name: 'authorization-unavailable',
+          component: EmptyView,
+          meta: { requiresAuth: true, skipAuthorizationBootstrap: true }
+        },
+        { path: '/:pathMatch(.*)*', name: 'not-found', component: EmptyView }
+      ]
+    })
+    const store = useAuthStore()
+    store.user = mockUser
+    store.accessToken = 'high-privilege-token'
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce([
+      {
+        path: 'admin',
+        name: 'admin',
+        title: 'Admin',
+        component: 'system/views/RoleListView'
+      }
+    ])
+    registerRouterGuards(router)
+
+    await store.loadDynamicRoutes(router)
+    await router.push('/admin')
+    expect(router.currentRoute.value.name).toBe('dyn:admin')
+
+    const realRemoveRoute = router.removeRoute.bind(router)
+    vi.spyOn(router, 'removeRoute')
+      .mockImplementationOnce(() => {
+        throw new Error('transient router removal failure')
+      })
+      .mockImplementation(realRemoveRoute)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const invalidate = vi.mocked(setAuthRefreshHandler).mock.calls[0]?.[1]
+    invalidate?.()
+
+    // 物理记录暂时仍在，但已从 active 授权中隔离。
+    expect(router.resolve('/admin').name).toBe('dyn:admin')
+    expect(isDynamicRouteRegistered(router, 'dyn:admin')).toBe(false)
+    expect(hasPendingRouteRemovals(router)).toBe(true)
+
+    store.user = { ...mockUser, id: '2', roles: ['USER'] }
+    store.accessToken = 'low-privilege-token'
+    vi.mocked(authApi.fetchMenus).mockResolvedValueOnce([
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        title: 'Dashboard',
+        component: 'dashboard/views/DashboardView'
+      }
+    ])
+    await store.loadDynamicRoutes(router)
+
+    expect(hasPendingRouteRemovals(router)).toBe(false)
+    expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:admin')).toBe(false)
+
+    await router.replace('/admin')
+    expect(router.currentRoute.value.name).toBe('not-found')
+    await router.replace('/dashboard')
+    expect(router.currentRoute.value.name).toBe('dyn:dashboard')
     errorSpy.mockRestore()
   })
 

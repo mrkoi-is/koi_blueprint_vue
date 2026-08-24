@@ -18,6 +18,17 @@ export interface TabItem {
   query?: Record<string, string>
 }
 
+export interface AuthorizedRouteTarget {
+  name: string
+  path: string
+}
+
+/** 与 Vue Router 默认的大小写不敏感、非 strict 路径匹配语义保持一致。 */
+function normalizeRoutePath(path: string): string {
+  const segments = path.split('/').filter(Boolean)
+  return segments.length === 0 ? '/' : `/${segments.join('/')}`.toLowerCase()
+}
+
 /**
  * 多标签页导航状态管理。
  *
@@ -154,6 +165,29 @@ export const useTabStore = defineStore('core/tabs', () => {
     }
   }
 
+  /**
+   * 按最新授权树移除已失效的动态标签和 KeepAlive 视图，并重新绑定首页。
+   * 静态路由标签不属于动态授权树，保持不变。
+   */
+  function reconcileDynamicRoutes(
+    routeTargets: readonly AuthorizedRouteTarget[],
+    homeName: string | null
+  ): void {
+    const allowed = new Map(
+      routeTargets.map((target) => [target.name, normalizeRoutePath(target.path)])
+    )
+    tabs.value = tabs.value.filter(
+      (tab) =>
+        !tab.name.startsWith('dyn:') || allowed.get(tab.name) === normalizeRoutePath(tab.path)
+    )
+    setHomeRouteName(homeName)
+
+    if (!tabs.value.some((tab) => tab.key === activeKey.value)) {
+      activeKey.value =
+        tabs.value.find((tab) => tab.name === homeName)?.key ?? tabs.value[0]?.key ?? ''
+    }
+  }
+
   return {
     tabs,
     activeKey,
@@ -165,6 +199,7 @@ export const useTabStore = defineStore('core/tabs', () => {
     removeTabsToRight,
     removeAllTabs,
     reset,
-    setHomeRouteName
+    setHomeRouteName,
+    reconcileDynamicRoutes
   }
 })
