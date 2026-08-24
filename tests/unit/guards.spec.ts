@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerRouterGuards } from '@/core/router/guards'
-import type { NavigationGuard, RouteLocationNormalized, Router } from 'vue-router'
+import { addDynamicRoutes } from '@/core/router/dynamic'
+import type { NavigationGuard, RouteLocationNormalized, RouteRecordRaw, Router } from 'vue-router'
 
 const mockAuthStore = {
   isAuthenticated: false,
   hasAnyRole: vi.fn().mockReturnValue(true),
   restoreSession: vi.fn(),
-  loadDynamicRoutes: vi.fn()
+  loadDynamicRoutes: vi.fn(),
+  landingRouteName: 'dyn:dashboard' as string | null
 }
 
 vi.mock('@/modules/auth/store', () => ({
@@ -24,12 +26,15 @@ describe('Router Guards', () => {
     mockAuthStore.hasAnyRole.mockReturnValue(true)
     mockAuthStore.restoreSession.mockResolvedValue(false)
     mockAuthStore.loadDynamicRoutes.mockResolvedValue(undefined)
+    mockAuthStore.landingRouteName = 'dyn:dashboard'
 
     router = {
       beforeEach: vi.fn((guard: NavigationGuard) => {
         beforeEachGuard = guard
       }),
       afterEach: vi.fn(),
+      addRoute: vi.fn(() => vi.fn()),
+      removeRoute: vi.fn(),
       hasRoute: vi.fn().mockReturnValue(true),
       resolve: vi.fn().mockReturnValue({ name: 'dyn:dashboard' })
     } as unknown as Router
@@ -89,6 +94,64 @@ describe('Router Guards', () => {
     const result = await beforeEachGuard(to, from, vi.fn())
 
     expect(result).toEqual({ name: 'dyn:dashboard', replace: true })
+  })
+
+  it('redirects an authenticated user away from login to the dashboard', async () => {
+    mockAuthStore.isAuthenticated = true
+    const to = {
+      meta: { requiresAuth: false },
+      fullPath: '/login',
+      name: 'login'
+    } as unknown as RouteLocationNormalized
+
+    const result = await beforeEachGuard(to, from, vi.fn())
+
+    expect(result).toEqual({ name: 'dyn:dashboard' })
+  })
+
+  it('falls back to the root path when the dashboard route is unavailable', async () => {
+    mockAuthStore.isAuthenticated = true
+    vi.mocked(router.hasRoute).mockReturnValue(false)
+    const to = {
+      meta: { requiresAuth: false },
+      fullPath: '/login',
+      name: 'login'
+    } as unknown as RouteLocationNormalized
+
+    const result = await beforeEachGuard(to, from, vi.fn())
+
+    expect(result).toEqual({ path: '/' })
+  })
+
+  it('falls back to the root path from login when no landing route is resolved', async () => {
+    mockAuthStore.isAuthenticated = true
+    mockAuthStore.landingRouteName = null
+    const to = {
+      meta: { requiresAuth: false },
+      fullPath: '/login',
+      name: 'login'
+    } as unknown as RouteLocationNormalized
+
+    const result = await beforeEachGuard(to, from, vi.fn())
+
+    expect(result).toEqual({ path: '/' })
+  })
+
+  it('rejects orphaned dynamic routes that are not in the current session registry', async () => {
+    mockAuthStore.isAuthenticated = true
+    const to = {
+      meta: {},
+      fullPath: '/system/legacy',
+      name: 'dyn:system-legacy'
+    } as unknown as RouteLocationNormalized
+
+    const result = await beforeEachGuard(to, from, vi.fn())
+
+    expect(result).toEqual({
+      name: 'not-found',
+      params: { pathMatch: ['system', 'legacy'] },
+      replace: true
+    })
   })
 
   it('forces a fresh authorization bootstrap after restoring a cold session', async () => {
@@ -169,6 +232,7 @@ describe('Router Guards', () => {
 
   it('rematches a deep link after its dynamic route is registered', async () => {
     mockAuthStore.isAuthenticated = true
+    addDynamicRoutes(router, [{ path: '/dashboard', name: 'dyn:dashboard' } as RouteRecordRaw])
     const to = {
       meta: { requiresAuth: true },
       fullPath: '/dashboard',
@@ -178,5 +242,19 @@ describe('Router Guards', () => {
     const result = await beforeEachGuard(to, from, vi.fn())
 
     expect(result).toEqual({ path: '/dashboard', replace: true })
+  })
+
+  it('renders 404 instead of looping when the rematched route is quarantined', async () => {
+    mockAuthStore.isAuthenticated = true
+    // resolve 命中一个物理残留但不在当前注册表中的 dyn 路由名。
+    const to = {
+      meta: { requiresAuth: true },
+      fullPath: '/system/legacy',
+      name: 'not-found'
+    } as unknown as RouteLocationNormalized
+
+    const result = await beforeEachGuard(to, from, vi.fn())
+
+    expect(result).toBe(true)
   })
 })

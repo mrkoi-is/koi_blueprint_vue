@@ -18,9 +18,6 @@ export interface TabItem {
   query?: Record<string, string>
 }
 
-/** 首页路由名称，用于判断不可关闭的固定标签 */
-const HOME_ROUTE_NAME = 'dyn:dashboard'
-
 /**
  * 多标签页导航状态管理。
  *
@@ -34,6 +31,11 @@ export const useTabStore = defineStore('core/tabs', () => {
   const tabs = ref<TabItem[]>([])
   /** 当前激活的标签 key */
   const activeKey = ref<string>('')
+  /**
+   * 当前会话的首页（落地页）路由名称，对应标签不可关闭。
+   * 由认证 Store 在动态路由加载后按授权菜单解析设置；null 表示尚未解析，全部可关闭。
+   */
+  const homeRouteName = ref<string | null>(null)
 
   /**
    * 需要被 KeepAlive 缓存的路由名称集合。
@@ -55,7 +57,7 @@ export const useTabStore = defineStore('core/tabs', () => {
       title,
       name,
       path: route.path,
-      closable: name !== HOME_ROUTE_NAME,
+      closable: name !== homeRouteName.value,
       query:
         Object.keys(route.query).length > 0
           ? Object.fromEntries(
@@ -140,17 +142,29 @@ export const useTabStore = defineStore('core/tabs', () => {
   function reset(): void {
     tabs.value = []
     activeKey.value = ''
+    homeRouteName.value = null
+  }
+
+  /** 设置当前会话的首页（落地页）路由名称；对应标签固定不可关闭。 */
+  function setHomeRouteName(name: string | null): void {
+    homeRouteName.value = name
+    // 已有标签的 closable 必须按新的首页重新计算（落地页可能不是 dashboard）。
+    for (const tab of tabs.value) {
+      tab.closable = tab.name !== name
+    }
   }
 
   return {
     tabs,
     activeKey,
     cachedViews,
+    homeRouteName,
     addTab,
     removeTab,
     removeOtherTabs,
     removeTabsToRight,
     removeAllTabs,
-    reset
+    reset,
+    setHomeRouteName
   }
 })

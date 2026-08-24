@@ -25,6 +25,33 @@ test.describe('Mock authentication contract', () => {
     })
   })
 
+  test('rejects logout with a valid bearer but missing CSRF proof', async ({ request }) => {
+    const loginResponse = await request.post('/api/v1/auth/login', {
+      data: { username: 'admin', password: 'admin' }
+    })
+    expect(loginResponse.status()).toBe(200)
+    const loginEnvelope = (await loginResponse.json()) as {
+      data: { accessToken: string }
+    }
+
+    const logoutResponse = await request.post('/api/v1/auth/logout', {
+      headers: { Authorization: `Bearer ${loginEnvelope.data.accessToken}` }
+    })
+
+    expect(logoutResponse.status()).toBe(401)
+    await expect(logoutResponse.json()).resolves.toMatchObject({
+      code: 'UNAUTHENTICATED',
+      data: null,
+      requestId: expect.any(String)
+    })
+
+    // 登出被拒绝后原会话必须仍然有效。
+    const meResponse = await request.get('/api/v1/auth/me', {
+      headers: { Authorization: `Bearer ${loginEnvelope.data.accessToken}` }
+    })
+    expect(meResponse.status()).toBe(200)
+  })
+
   test('revokes old access, refresh, and CSRF credentials on logout', async ({ request }) => {
     const loginResponse = await request.post('/api/v1/auth/login', {
       data: { username: 'admin', password: 'admin' }

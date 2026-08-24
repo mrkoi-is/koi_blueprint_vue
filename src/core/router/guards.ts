@@ -1,4 +1,5 @@
 import type { Router } from 'vue-router'
+import { isDynamicRouteRegistered } from '@/core/router/dynamic'
 import { useAuthStore } from '@/modules/auth/store'
 
 const APP_TITLE = import.meta.env.VITE_APP_TITLE || 'App'
@@ -44,12 +45,37 @@ export function registerRouterGuards(router: Router): void {
         }
       }
 
-      if (to.name === 'layout-root' && router.hasRoute('dyn:dashboard')) {
-        return { name: 'dyn:dashboard', replace: true }
+      if (to.name === 'layout-root') {
+        const landingRouteName = auth.landingRouteName
+        if (landingRouteName && router.hasRoute(landingRouteName)) {
+          return { name: landingRouteName, replace: true }
+        }
       }
 
-      if (to.name === 'not-found' && router.resolve(to.fullPath).name !== 'not-found') {
-        return { path: to.fullPath, replace: true }
+      if (to.name === 'not-found') {
+        const rematched = router.resolve(to.fullPath)
+        const rematchedName = typeof rematched.name === 'string' ? rematched.name : undefined
+        // 仅当重匹配结果是静态路由或当前注册表内的动态路由时才重新导航；
+        // 物理残留但已被隔离的动态路由不得形成 not-found ↔ 孤儿重定向循环。
+        const rematchedAllowed =
+          rematchedName !== undefined &&
+          (!rematchedName.startsWith('dyn:') || isDynamicRouteRegistered(router, rematchedName))
+        if (rematched.name !== 'not-found' && rematchedAllowed) {
+          return { path: to.fullPath, replace: true }
+        }
+      }
+
+      // 动态路由必须来自当前会话注册表；卸载失败残留的孤儿路由一律按不存在处理。
+      if (
+        typeof to.name === 'string' &&
+        to.name.startsWith('dyn:') &&
+        !isDynamicRouteRegistered(router, to.name)
+      ) {
+        return {
+          name: 'not-found',
+          params: { pathMatch: to.fullPath.split('/').filter(Boolean) },
+          replace: true
+        }
       }
 
       // 如果目标路由在动态路由加载后才可用，重新导航
@@ -62,7 +88,11 @@ export function registerRouterGuards(router: Router): void {
         return { name: 'forbidden' }
       }
     } else if (to.name === 'login' && auth.isAuthenticated) {
-      return { name: 'dyn:dashboard' }
+      const landingRouteName = auth.landingRouteName
+      if (landingRouteName && router.hasRoute(landingRouteName)) {
+        return { name: landingRouteName }
+      }
+      return { path: '/' }
     }
 
     return true

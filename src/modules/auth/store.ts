@@ -16,7 +16,8 @@ import {
   generateDynamicRoutes,
   addDynamicRoutes,
   resetDynamicRoutes,
-  hasDynamicRoutes
+  hasDynamicRoutes,
+  resolveLandingRouteName
 } from '@/core/router/dynamic'
 import { buildMenuTree, type MenuItem as NavigationMenuItem } from '@/core/router/menu'
 import { staticMenus } from '@/core/router/static-routes'
@@ -119,6 +120,21 @@ function principalFingerprint(profile: AuthenticatedUser | null): string | null 
   return `${profile.id}:${profile.roles.slice().sort().join(',')}`
 }
 
+/** 每个 Router 的静态路由保留路径（首次动态加载前捕获，之后不再变化）。 */
+const staticRoutePathsByRouter = new WeakMap<Router, string[]>()
+
+function getStaticRoutePaths(router: Router): string[] {
+  let paths = staticRoutePathsByRouter.get(router)
+  if (!paths) {
+    paths = router
+      .getRoutes()
+      .map((record) => record.path)
+      .filter((path) => !path.includes(':') && !path.includes('*'))
+    staticRoutePathsByRouter.set(router, paths)
+  }
+  return paths
+}
+
 export const useAuthStore = defineStore('modules/auth', () => {
   const initialLogoutIntent =
     storage.get<boolean>(LOGOUT_INTENT_STORAGE_KEY) === true || hasLogoutIntentCookie()
@@ -152,11 +168,14 @@ export const useAuthStore = defineStore('modules/auth', () => {
         generation: number
         epoch: number
         principal: string | null
+        forceReload: boolean
         promise: Promise<void>
       }
     | undefined
   let logoutIntent = initialLogoutIntent
   const routeMode = import.meta.env.VITE_ROUTE_MODE ?? 'dynamic'
+  /** 当前授权路由树的默认落地页路由名；无授权路由时为 null。 */
+  const landingRouteName = ref<string | null>(null)
 
   const menuTree = computed<NavigationMenuItem[]>(() => {
     if (rawMenus.value.length === 0) return []
@@ -182,6 +201,7 @@ export const useAuthStore = defineStore('modules/auth', () => {
     authorizationGeneration += 1
     const targetRouter = router ?? activeRouter
     rawMenus.value = []
+    landingRouteName.value = null
     if (targetRouter) {
       runCleanupStep('dynamic routes', () => resetDynamicRoutes(targetRouter))
     }
@@ -270,40 +290,39 @@ export const useAuthStore = defineStore('modules/auth', () => {
 
   function loadDynamicRoutes(router: Router, forceReload = false): Promise<void> {
     bindRouter(router)
-    if (forceReload) {
-      authorizationGeneration += 1
-      let resetError: unknown
-      try {
-        resetDynamicRoutes(router)
-      } catch (error) {
-        resetError = error
-      }
-      rawMenus.value = []
-      storage.remove(MENU_STORAGE_KEY)
-      storage.remove(MENU_PRINCIPAL_KEY)
-      if (resetError) throw resetError
-    } else if (hasDynamicRoutes(router)) {
-      return Promise.resolve()
-    }
-
     const generationAtStart = authorizationGeneration
     const epochAtStart = getAuthSessionEpoch()
     const principalAtStart = currentPrincipal.value
-    if (
-      !forceReload &&
-      dynamicRouteLoad?.router === router &&
-      dynamicRouteLoad.generation === generationAtStart &&
-      dynamicRouteLoad.epoch === epochAtStart &&
-      dynamicRouteLoad.principal === principalAtStart
-    ) {
-      return dynamicRouteLoad.promise
+
+    // 任意时刻同一 Router 只允许一次加载提交。上下文一致的非强制调用直接并入在途
+    // 加载；强制调用或上下文已变化的调用排在在途加载结束后重新评估发起，
+    // 避免普通加载与强制加载并发提交、互相覆盖。
+    const inFlight = dynamicRouteLoad
+    if (inFlight && inFlight.router === router) {
+      const sameContext =
+        inFlight.generation === generationAtStart &&
+        inFlight.epoch === epochAtStart &&
+        inFlight.principal === principalAtStart
+      if (sameContext && (!forceReload || inFlight.forceReload)) {
+        return inFlight.promise
+      }
+      return inFlight.promise
+        .catch(() => undefined)
+        .then(() => loadDynamicRoutes(router, forceReload))
     }
 
+    if (!forceReload && hasDynamicRoutes(router)) {
+      return Promise.resolve()
+    }
+
+    const reservedPaths = getStaticRoutePaths(router)
     const pending = (async () => {
-      let menus = rawMenus.value
-      if (menus.length === 0) {
-        menus = routeMode === 'static' ? staticMenus : await authApi.fetchMenus()
-      }
+      const menus =
+        forceReload || rawMenus.value.length === 0
+          ? routeMode === 'static'
+            ? staticMenus
+            : await authApi.fetchMenus()
+          : rawMenus.value
 
       if (
         authorizationGeneration !== generationAtStart ||
@@ -314,18 +333,45 @@ export const useAuthStore = defineStore('modules/auth', () => {
         return
       }
 
-      const routes = generateDynamicRoutes(menus, user.value.roles)
+      const routes = generateDynamicRoutes(menus, user.value.roles, reservedPaths)
       if (routes.length === 0) {
         throw new Error('Authorization menu contains no executable routes.')
       }
-
-      if (rawMenus.value.length === 0) {
-        rawMenus.value = menus
-        storage.set(MENU_STORAGE_KEY, menus)
-        if (currentPrincipal.value) storage.set(MENU_PRINCIPAL_KEY, currentPrincipal.value)
+      const landing = resolveLandingRouteName(routes)
+      if (!landing) {
+        throw new Error('Authorization menu contains no visible landing route.')
       }
 
-      addDynamicRoutes(router, routes)
+      // 原子替换：先卸载旧树再注册新树；新树注册失败时回滚旧树，
+      // 保持 Router 与菜单、landing、Tabs 描述的状态一致。
+      const previousMenus = rawMenus.value
+      resetDynamicRoutes(router)
+      try {
+        addDynamicRoutes(router, routes)
+      } catch (error) {
+        if (previousMenus.length > 0) {
+          try {
+            addDynamicRoutes(
+              router,
+              generateDynamicRoutes(previousMenus, user.value.roles, reservedPaths)
+            )
+          } catch (rollbackCause) {
+            throw new AggregateError(
+              [error, rollbackCause],
+              'Failed to replace dynamic routes and restore the previous tree',
+              { cause: rollbackCause }
+            )
+          }
+        }
+        throw error
+      }
+
+      rawMenus.value = menus
+      storage.set(MENU_STORAGE_KEY, menus)
+      if (currentPrincipal.value) storage.set(MENU_PRINCIPAL_KEY, currentPrincipal.value)
+
+      landingRouteName.value = landing
+      tabStore.setHomeRouteName(landing)
     })()
     const wrapped = pending.finally(() => {
       if (dynamicRouteLoad?.promise === wrapped) dynamicRouteLoad = undefined
@@ -335,6 +381,7 @@ export const useAuthStore = defineStore('modules/auth', () => {
       generation: generationAtStart,
       epoch: epochAtStart,
       principal: principalAtStart,
+      forceReload,
       promise: wrapped
     }
     return wrapped
@@ -455,6 +502,7 @@ export const useAuthStore = defineStore('modules/auth', () => {
     isAuthenticated,
     menuTree,
     rawMenus,
+    landingRouteName,
     hasAnyRole,
     login,
     restoreSession,

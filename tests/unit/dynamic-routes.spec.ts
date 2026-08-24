@@ -4,7 +4,10 @@ import {
   addDynamicRoutes,
   generateDynamicRoutes,
   hasDynamicRoutes,
-  resetDynamicRoutes
+  hasPendingRouteRemovals,
+  isDynamicRouteRegistered,
+  resetDynamicRoutes,
+  resolveLandingRouteName
 } from '@/core/router/dynamic'
 import type { MenuItemRaw } from '@/core/router/types'
 
@@ -41,7 +44,7 @@ describe('dynamic route registry', () => {
     expect(secondRouter.removeRoute).not.toHaveBeenCalled()
   })
 
-  it('attempts every removal, clears the registry, and reports all failures', () => {
+  it('quarantines failed removals from the active registry and keeps them tracked for retry', () => {
     const router = createRouterStub()
     const routes = [
       { path: '/dashboard', name: 'dyn:dashboard' },
@@ -51,20 +54,75 @@ describe('dynamic route registry', () => {
     addDynamicRoutes(router, routes)
     vi.mocked(router.removeRoute).mockImplementation((name) => {
       if (name === 'dyn:dashboard') throw new Error('router removal failed')
+      return undefined
     })
 
     expect(() => resetDynamicRoutes(router)).toThrowError(
       expect.objectContaining({
         name: 'AggregateError',
-        message: 'Failed to remove 1 dynamic route(s); the registry was cleared'
+        message:
+          'Failed to remove 1 dynamic route(s); they are quarantined from the active registry and tracked for retry'
       })
     )
     expect(router.removeRoute).toHaveBeenCalledTimes(2)
     expect(router.removeRoute).toHaveBeenNthCalledWith(2, 'dyn:system')
+    // 当前授权立即失效：残留路由不再被守卫或加载短路视为有效。
+    expect(isDynamicRouteRegistered(router, 'dyn:system')).toBe(false)
+    expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(false)
     expect(hasDynamicRoutes(router)).toBe(false)
+    // 但移除失败的记录保留在隔离集合中，可追踪、可重试。
+    expect(hasPendingRouteRemovals(router)).toBe(true)
+
+    // Router 恢复后重试清理，隔离集合随之彻底清空。
+    vi.mocked(router.removeRoute).mockImplementation(() => undefined)
+    resetDynamicRoutes(router)
+    expect(hasPendingRouteRemovals(router)).toBe(false)
 
     addDynamicRoutes(router, routes)
     expect(router.addRoute).toHaveBeenCalledTimes(4)
+  })
+
+  it('retries stale route removal before adding a new authorization tree', () => {
+    const router = createRouterStub()
+    const oldRoutes = [{ path: '/admin', name: 'dyn:admin' }] as RouteRecordRaw[]
+    const newRoutes = [{ path: '/dashboard', name: 'dyn:dashboard' }] as RouteRecordRaw[]
+
+    addDynamicRoutes(router, oldRoutes)
+    vi.mocked(router.removeRoute).mockImplementationOnce(() => {
+      throw new Error('router removal failed')
+    })
+    expect(() => resetDynamicRoutes(router)).toThrow()
+    expect(hasPendingRouteRemovals(router)).toBe(true)
+
+    // 新会话加载新树时必须先清理隔离的残留路由。
+    addDynamicRoutes(router, newRoutes)
+
+    expect(router.removeRoute).toHaveBeenCalledTimes(2)
+    expect(router.removeRoute).toHaveBeenLastCalledWith('dyn:admin')
+    expect(hasPendingRouteRemovals(router)).toBe(false)
+    expect(isDynamicRouteRegistered(router, 'dyn:dashboard')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:admin')).toBe(false)
+  })
+
+  it('registers nested child route names as active authorization', () => {
+    const router = createRouterStub()
+    const routes = [
+      {
+        path: 'system',
+        name: 'dyn:system',
+        children: [
+          { path: 'user', name: 'dyn:system-user', component: vi.fn() },
+          { path: 'role', name: 'dyn:system-role', component: vi.fn() }
+        ]
+      }
+    ] as unknown as RouteRecordRaw[]
+
+    addDynamicRoutes(router, routes)
+
+    expect(isDynamicRouteRegistered(router, 'dyn:system')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:system-user')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:system-role')).toBe(true)
+    expect(isDynamicRouteRegistered(router, 'dyn:other')).toBe(false)
   })
 
   it('rolls back a partial batch when adding a later route fails and allows a clean retry', () => {
@@ -223,5 +281,169 @@ describe('dynamic route generation', () => {
     ]
 
     expect(generateDynamicRoutes(menus, [])[0]?.redirect).toBe('/system/role')
+  })
+
+  it('rejects duplicate route names across the whole tree', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        title: 'Dashboard',
+        component: 'dashboard/views/DashboardView'
+      },
+      {
+        path: 'system',
+        name: 'system',
+        title: 'System',
+        children: [
+          {
+            path: 'dashboard',
+            name: 'dashboard',
+            title: 'Dashboard copy',
+            component: 'dashboard/views/DashboardView'
+          }
+        ]
+      }
+    ]
+
+    expect(() => generateDynamicRoutes(menus, [])).toThrow(
+      'Duplicate dynamic route name "dyn:dashboard"'
+    )
+  })
+
+  it('rejects duplicate resolved route paths across the whole tree', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: '/system/user',
+        name: 'system-user-alias',
+        title: 'Users alias',
+        component: 'system/views/UserListView'
+      },
+      {
+        path: 'system',
+        name: 'system',
+        title: 'System',
+        children: [
+          {
+            path: 'user',
+            name: 'system-user',
+            title: 'Users',
+            component: 'system/views/UserListView'
+          }
+        ]
+      }
+    ]
+
+    expect(() => generateDynamicRoutes(menus, [])).toThrow(
+      'Duplicate dynamic route path "/system/user"'
+    )
+  })
+
+  it('resolves the landing route as the first visible executable leaf without assuming dashboard', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: 'system',
+        name: 'system',
+        title: 'System',
+        order: 1,
+        children: [
+          {
+            path: 'role',
+            name: 'system-role',
+            title: 'Roles',
+            component: 'system/views/RoleListView',
+            order: 2
+          },
+          {
+            path: 'user',
+            name: 'system-user',
+            title: 'Users',
+            component: 'system/views/UserListView',
+            order: 1
+          }
+        ]
+      },
+      {
+        path: 'audit',
+        name: 'audit',
+        title: 'Audit',
+        component: 'dashboard/views/DashboardView',
+        hidden: true,
+        order: 0
+      }
+    ]
+
+    const routes = generateDynamicRoutes(menus, [])
+
+    expect(resolveLandingRouteName(routes)).toBe('dyn:system-user')
+  })
+
+  it('returns no landing route when the tree has no visible executable leaf', () => {
+    expect(resolveLandingRouteName([])).toBeUndefined()
+  })
+
+  it('skips hidden containers together with their whole subtree when resolving landing', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: 'internal',
+        name: 'internal',
+        title: 'Internal',
+        hidden: true,
+        order: 0,
+        children: [
+          {
+            path: 'audit',
+            name: 'internal-audit',
+            title: 'Audit',
+            component: 'dashboard/views/DashboardView'
+          }
+        ]
+      },
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        title: 'Dashboard',
+        component: 'dashboard/views/DashboardView',
+        order: 1
+      }
+    ]
+
+    expect(resolveLandingRouteName(generateDynamicRoutes(menus, []))).toBe('dyn:dashboard')
+  })
+
+  it('rejects dynamic paths colliding with reserved static routes case-insensitively', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: 'Login',
+        name: 'login-copy',
+        title: 'Login copy',
+        component: 'dashboard/views/DashboardView'
+      }
+    ]
+
+    expect(() => generateDynamicRoutes(menus, [], ['/login', '/403'])).toThrow(
+      'Dynamic route path "/Login" ("dyn:login-copy") conflicts with a static route'
+    )
+  })
+
+  it('rejects duplicate paths that only differ by case', () => {
+    const menus: MenuItemRaw[] = [
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        title: 'Dashboard',
+        component: 'dashboard/views/DashboardView'
+      },
+      {
+        path: 'Dashboard',
+        name: 'dashboard-copy',
+        title: 'Dashboard copy',
+        component: 'dashboard/views/DashboardView'
+      }
+    ]
+
+    expect(() => generateDynamicRoutes(menus, [])).toThrow(
+      'Duplicate dynamic route path "/Dashboard"'
+    )
   })
 })

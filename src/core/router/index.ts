@@ -61,7 +61,11 @@ export function createAppRouter(): Router {
     scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 }
   })
   setUnauthorizedNavigationHandler(() => {
-    void router.replace({ name: 'login' })
+    const current = router.currentRoute.value
+    void router.replace({
+      name: 'login',
+      query: current.name === 'login' ? undefined : { redirect: current.fullPath }
+    })
   })
   registerRouterGuards(router)
   return router

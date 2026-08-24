@@ -27,16 +27,44 @@ const DYNAMIC_ROUTE_PREFIX = 'dyn:'
  *
  * HMR、单元测试或多应用挂载可能同时存在多个 Router。使用模块级全局 Set 会让后创建的
  * Router 误以为路由已经注册，从而漏装路由；WeakMap 同时避免延长 Router 生命周期。
+ *
+ * 注册表拆分为三个互斥语义集合：
+ * - active：当前会话生效的授权路由名（含嵌套子路由），守卫据此判定可达性；
+ * - removable：已注册树的顶层路由名，卸载时按此集合移除（移除父记录连带子记录）；
+ * - pendingRemoval：移除失败、仍物理存在于 Router 中的顶层路由名。它们不再属于当前
+ *   授权（fail-closed），仅保留追踪供后续清理重试。
  */
-const registeredRouteNamesByRouter = new WeakMap<Router, Set<string>>()
+interface DynamicRouteRegistry {
+  active: Set<string>
+  removable: Set<string>
+  pendingRemoval: Set<string>
+}
 
-function getRegisteredRouteNames(router: Router): Set<string> {
-  let routeNames = registeredRouteNamesByRouter.get(router)
-  if (!routeNames) {
-    routeNames = new Set<string>()
-    registeredRouteNamesByRouter.set(router, routeNames)
+const registriesByRouter = new WeakMap<Router, DynamicRouteRegistry>()
+
+function getRegistry(router: Router): DynamicRouteRegistry {
+  let registry = registriesByRouter.get(router)
+  if (!registry) {
+    registry = { active: new Set(), removable: new Set(), pendingRemoval: new Set() }
+    registriesByRouter.set(router, registry)
   }
-  return routeNames
+  return registry
+}
+
+function deleteRegistryIfEmpty(router: Router, registry: DynamicRouteRegistry): void {
+  if (
+    registry.active.size === 0 &&
+    registry.removable.size === 0 &&
+    registry.pendingRemoval.size === 0
+  ) {
+    registriesByRouter.delete(router)
+  }
+}
+
+/** 递归收集路由树中的全部路由名（含嵌套子路由）。 */
+function collectRouteNames(route: RouteRecordRaw, into: Set<string>): void {
+  if (typeof route.name === 'string') into.add(route.name)
+  route.children?.forEach((child) => collectRouteNames(child, into))
 }
 
 /**
@@ -142,8 +170,14 @@ function buildDynamicRoutes(
  * @param menus - 后端返回的菜单数据
  * @param roles - 当前用户的角色列表（用于过滤无权限的路由）
  */
-export function generateDynamicRoutes(menus: MenuItemRaw[], roles: string[]): RouteRecordRaw[] {
-  return buildDynamicRoutes(menus, roles, '')
+export function generateDynamicRoutes(
+  menus: MenuItemRaw[],
+  roles: string[],
+  reservedPaths: readonly string[] = []
+): RouteRecordRaw[] {
+  const routes = buildDynamicRoutes(menus, roles, '')
+  assertUniqueRouteNamesAndPaths(routes, '', reservedPaths)
+  return routes
 }
 
 /**
@@ -162,9 +196,29 @@ export function addDynamicRoutes(
   routes: RouteRecordRaw[],
   parentName = 'layout-root'
 ): void {
-  const registeredRouteNames = getRegisteredRouteNames(router)
-  const namesInBatch = new Set(registeredRouteNames)
-  const addedRoutes: Array<{ name: string; remove: () => void }> = []
+  const registry = getRegistry(router)
+
+  // 先重试清理待移除的残留路由；清理不掉时不得在其上叠加新的授权树。
+  if (registry.pendingRemoval.size > 0) {
+    const staleErrors: Error[] = []
+    for (const name of [...registry.pendingRemoval]) {
+      try {
+        if (router.hasRoute(name)) router.removeRoute(name)
+        registry.pendingRemoval.delete(name)
+      } catch (cause) {
+        staleErrors.push(new Error(`Failed to remove stale dynamic route "${name}"`, { cause }))
+      }
+    }
+    if (staleErrors.length > 0) {
+      throw new AggregateError(
+        staleErrors,
+        `Failed to clear ${staleErrors.length} stale dynamic route(s) before adding new routes`
+      )
+    }
+  }
+
+  const namesInBatch = new Set(registry.active)
+  const addedRoutes: Array<{ name: string; names: Set<string>; remove: () => void }> = []
 
   try {
     for (const route of routes) {
@@ -172,8 +226,10 @@ export function addDynamicRoutes(
       if (namesInBatch.has(name)) continue
 
       const remove = router.addRoute(parentName, route)
-      addedRoutes.push({ name, remove })
-      namesInBatch.add(name)
+      const names = new Set<string>()
+      collectRouteNames(route, names)
+      addedRoutes.push({ name, names, remove })
+      for (const collected of names) namesInBatch.add(collected)
     }
   } catch (cause) {
     const rollbackErrors: Error[] = []
@@ -188,7 +244,7 @@ export function addDynamicRoutes(
         )
       }
     }
-    if (registeredRouteNames.size === 0) registeredRouteNamesByRouter.delete(router)
+    deleteRegistryIfEmpty(router, registry)
     if (rollbackErrors.length > 0) {
       throw new AggregateError(
         [new Error('Failed to add dynamic routes', { cause }), ...rollbackErrors],
@@ -199,45 +255,139 @@ export function addDynamicRoutes(
     throw cause
   }
 
-  for (const { name } of addedRoutes) {
-    registeredRouteNames.add(name)
+  for (const { name, names } of addedRoutes) {
+    registry.removable.add(name)
+    for (const collected of names) registry.active.add(collected)
   }
 }
 
 /**
  * 移除所有动态注册的路由（通常在登出时调用）。
+ *
+ * 当前授权立即失效（active 清空），与物理移除是否成功无关；移除失败的顶层路由转入
+ * pendingRemoval 隔离集合，不再被守卫视为可达，但保留追踪供后续清理重试。
  */
 export function resetDynamicRoutes(router: Router): void {
-  const registeredRouteNames = registeredRouteNamesByRouter.get(router)
-  if (!registeredRouteNames) return
+  const registry = registriesByRouter.get(router)
+  if (!registry) return
+
+  registry.active.clear()
 
   const removalErrors: Error[] = []
+  const targets = new Set([...registry.removable, ...registry.pendingRemoval])
+  registry.removable.clear()
 
-  try {
-    for (const name of registeredRouteNames) {
-      try {
-        if (router.hasRoute(name)) router.removeRoute(name)
-      } catch (cause) {
-        removalErrors.push(new Error(`Failed to remove dynamic route "${name}"`, { cause }))
-      }
+  for (const name of targets) {
+    try {
+      if (router.hasRoute(name)) router.removeRoute(name)
+      registry.pendingRemoval.delete(name)
+    } catch (cause) {
+      registry.pendingRemoval.add(name)
+      removalErrors.push(new Error(`Failed to remove dynamic route "${name}"`, { cause }))
     }
-  } finally {
-    // 即使 Router 拒绝移除某条记录，也不能让内部注册表污染后续会话。
-    registeredRouteNames.clear()
-    registeredRouteNamesByRouter.delete(router)
   }
+
+  deleteRegistryIfEmpty(router, registry)
 
   if (removalErrors.length > 0) {
     throw new AggregateError(
       removalErrors,
-      `Failed to remove ${removalErrors.length} dynamic route(s); the registry was cleared`
+      `Failed to remove ${removalErrors.length} dynamic route(s); they are quarantined from the active registry and tracked for retry`
     )
   }
 }
 
 /**
- * 检查动态路由是否已加载。
+ * 判断指定路由名是否属于当前会话生效的授权动态路由。
+ *
+ * 导航守卫据此拒绝访问卸载失败后残留的孤儿路由（fail-closed）；待清理的隔离路由
+ * 不视为当前授权。
+ */
+export function isDynamicRouteRegistered(router: Router, name: string): boolean {
+  return registriesByRouter.get(router)?.active.has(name) ?? false
+}
+
+/**
+ * 检查是否存在移除失败、等待重试清理的隔离路由。
+ */
+export function hasPendingRouteRemovals(router: Router): boolean {
+  return (registriesByRouter.get(router)?.pendingRemoval.size ?? 0) > 0
+}
+
+/**
+ * 解析当前授权路由树的默认落地页：按菜单顺序深度优先选取第一个可见的可执行叶子路由。
+ *
+ * 不再假设后端菜单一定包含 dashboard；树为空或没有可见叶子时返回 undefined。
+ */
+export function resolveLandingRouteName(routes: RouteRecordRaw[]): string | undefined {
+  for (const route of routes) {
+    // 隐藏容器整棵子树都不可作为落地页。
+    if (route.meta?.hidden) continue
+    if (route.children && route.children.length > 0) {
+      const childLanding = resolveLandingRouteName(route.children)
+      if (childLanding) return childLanding
+      continue
+    }
+    if (route.component && typeof route.name === 'string') return route.name
+  }
+  return undefined
+}
+
+/**
+ * 校验动态路由树的 name 与解析后完整 path 在全树范围内唯一，且不与静态路由冲突。
+ *
+ * 后端菜单契约不保证唯一性；重复 name 会被 Vue Router 静默覆盖，重复 path 会造成
+ * 匹配歧义，二者都属于坏契约，必须 fail-closed 抛错而不是降级放行。
+ * Vue Router 默认大小写不敏感匹配，路径比较统一按小写规范化。
+ *
+ * @param routes - 待校验的动态路由树
+ * @param parentPath - 父级路径前缀（递归内部使用）
+ * @param reservedPaths - 静态路由保留路径（如 `/login`、`/403`），动态路由不得占用
+ */
+export function assertUniqueRouteNamesAndPaths(
+  routes: RouteRecordRaw[],
+  parentPath = '',
+  reservedPaths: readonly string[] = []
+): void {
+  const seenNames = new Map<string, string>()
+  const seenPaths = new Map<string, string>()
+  const reserved = new Set(reservedPaths.map((path) => path.toLowerCase()))
+
+  const walk = (level: RouteRecordRaw[], basePath: string): void => {
+    for (const route of level) {
+      const name = route.name as string
+      const fullPath = resolveRoutePath(basePath, route.path)
+      const pathKey = fullPath.toLowerCase()
+
+      const nameOwner = seenNames.get(name)
+      if (nameOwner !== undefined) {
+        throw new Error(`Duplicate dynamic route name "${name}" ("${nameOwner}" vs "${fullPath}")`)
+      }
+      seenNames.set(name, fullPath)
+
+      if (reserved.has(pathKey)) {
+        throw new Error(
+          `Dynamic route path "${fullPath}" ("${name}") conflicts with a static route`
+        )
+      }
+
+      const pathOwner = seenPaths.get(pathKey)
+      if (pathOwner !== undefined) {
+        throw new Error(`Duplicate dynamic route path "${fullPath}" ("${pathOwner}" vs "${name}")`)
+      }
+      seenPaths.set(pathKey, name)
+
+      if (route.children && route.children.length > 0) walk(route.children, fullPath)
+    }
+  }
+
+  walk(routes, parentPath)
+}
+
+/**
+ * 检查当前会话是否已有生效的动态授权路由。
+ * 待清理的隔离路由不计入；新会话不会因此跳过自己的菜单加载。
  */
 export function hasDynamicRoutes(router: Router): boolean {
-  return (registeredRouteNamesByRouter.get(router)?.size ?? 0) > 0
+  return (registriesByRouter.get(router)?.active.size ?? 0) > 0
 }

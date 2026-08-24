@@ -66,7 +66,7 @@ Orval 按 `operationId` 显式选择 `generatedRequest`、`publicAuthGeneratedRe
 | 登出       | 否         | 是                | 是          | 是                     | 否       | 显式消费一次性撤销凭据；严禁对写操作执行自动重试。              |
 | 受保护请求 | 否         | 否                | 否          | 否                     | 否       | 携带 Bearer Token，并在发生 401 时进入标准的无感刷新重放流程。  |
 
-生成的响应保留了 OpenAPI 原始信封结构，以保证生成的返回类型精确。Mutator 会将非 `OK` 的业务状态码（即使 HTTP 状态码为 2xx）统一转换为 `ApiError`。当业务层仅需载荷内容时，由模块适配器调用 `unwrapData` 进行解包。
+生成的响应保留了 OpenAPI 原始信封结构，以保证生成的返回类型精确。客户端响应拦截器在返回前统一校验信封：非 `OK` 的业务状态码（即使 HTTP 状态码为 2xx）或畸形信封都会被转换为 `ApiError` 并抛出；Mutator 侧的同类检查仅作为防御性兜底。当业务层仅需载荷内容时，由模块适配器调用 `unwrapData` 进行解包。
 
 ## 集中式请求配置标志（RequestExtras）
 
