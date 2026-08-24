@@ -69,8 +69,9 @@ watch(
 )
 
 async function onLogout(): Promise<void> {
-  await authStore.logout(router)
+  const logout = authStore.logout(router)
   await router.replace({ name: 'login' })
+  await logout
 }
 
 function openSettings(): void {
@@ -92,11 +93,7 @@ function openSettings(): void {
         <span v-if="!collapsed">Koi Blueprint</span>
         <span v-else>K</span>
       </div>
-      <SiderMenu
-        :items="menuItems"
-        :selected-keys="selectedKeys"
-        :collapsed="collapsed"
-      />
+      <SiderMenu :items="menuItems" :selected-keys="selectedKeys" :collapsed="collapsed" />
     </ALayoutSider>
 
     <ALayout>
@@ -130,7 +127,9 @@ function openSettings(): void {
           <!-- 用户下拉 -->
           <ADropdown>
             <span class="basic-layout__user" data-testid="user-menu">
-              <AAvatar size="small"><template #icon><UserOutlined /></template></AAvatar>
+              <AAvatar size="small"
+                ><template #icon><UserOutlined /></template
+              ></AAvatar>
               <span class="basic-layout__user-name">{{ username }}</span>
             </span>
             <template #overlay>

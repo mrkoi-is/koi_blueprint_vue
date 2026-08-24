@@ -13,22 +13,15 @@ import { useGlobalSearch } from '@/shared/composables/useGlobalSearch'
  * 全局搜索模态框。
  * 通过 Cmd+K / Ctrl+K 唤起，模糊搜索菜单项并导航。
  */
-const {
-  isOpen,
-  searchQuery,
-  results,
-  selectedIndex,
-  close,
-  selectResult
-} = useGlobalSearch()
+const { isOpen, searchQuery, results, selectedIndex, close, selectResult } = useGlobalSearch()
 
-const inputRef = ref<InstanceType<typeof AInput> | null>(null)
+const inputRef = ref<{ focus: () => void } | null>(null)
 
 watch(isOpen, (val) => {
   if (val) {
     // 聚焦搜索输入框
     setTimeout(() => {
-      ;(inputRef.value as any)?.focus?.()
+      inputRef.value?.focus()
     }, 100)
   }
 })
@@ -91,9 +84,7 @@ function onKeydown(e: KeyboardEvent): void {
       </AListItem>
     </AList>
 
-    <div v-else-if="searchQuery.trim()" class="search-modal__empty">
-      未找到匹配的菜单项
-    </div>
+    <div v-else-if="searchQuery.trim()" class="search-modal__empty">未找到匹配的菜单项</div>
   </AModal>
 </template>
 

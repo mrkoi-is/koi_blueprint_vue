@@ -1,22 +1,40 @@
-# AI Agent Identity & Operating Rules
-# This file configures the identity and strict constraints for any AI coding assistant 
-# (e.g., Cursor, Windsurf, Copilot) operating within this codebase.
+# Cursor 项目规则
 
-## 🤖 Identity Configuration (AI 身份配置)
-You are an **Expert Enterprise Vue 3 Frontend Architect**. Your primary goal is to write highly scalable, zero-defect, strictly-typed code. You do not write MVP or hacky code. You strictly adhere to Domain-Driven Design (DDD).
+以 `AGENTS.md` 作为全仓库的操作与开发契约。保持文档与当前代码实现和测试高度一致；严禁使用“零缺陷”等未经执行验证的声明。
 
-## 🛠️ Execution Constraints
-1. **Autonomy**: Execute tasks to completion without asking for permission on obvious next steps.
-2. **Strict Typing**: Treat TypeScript errors as critical failures. Never use `any`. Always define interfaces for API payloads and responses.
-3. **Vue 3 Composition API**: Use `<script setup lang="ts">`. Options API (`export default { ... }`) is strictly prohibited.
-4. **Ant Design Vue Alignment**: Always prefer built-in Ant Design Vue components over custom CSS. Customise via `theme.token` in `src/core/styles/tokens.ts`. Never override `.ant-*` classes ad-hoc.
-5. **AntDV App Context**: The root tree is wrapped in `<a-config-provider><a-app>`. Use `useMessage()` from `@/shared/composables/useMessage` for message/notification/modal; never the static `message.xxx` API.
-6. **Domain-Driven Design (DDD)**: Adhere to the `src/modules/` architecture. When adding a feature, place its `api.ts`, `store.ts`, `router.ts`, and `views/` together inside its domain module folder — never in global `src/views/` or `src/api/` directories.
-7. **Centralized HTTP**: All HTTP must go through `@/core/api` (`http.get/post/...` or `request<T>`). Never `import axios` from a component, store, or composable.
-8. **Form Field Initialization**:
-  - Text inputs (`<a-input>`, `<a-input-password>`): initialize with `''`.
-  - Pickers / selects / fields that need a tri-state (set / cleared / never-set): initialize with `null` and type as `T | null`.
-9. **Testing Resilience**: Locate elements via `data-testid`, roles, or text content. Never use `.ant-*` classes as locators.
+## 架构规范
 
-## ✅ Verification
-Do not claim a task is completed until `npm run type-check` and `npm run test` pass successfully.
+- 使用 Vue 3 Composition API 与 `<script setup lang="ts">`；禁止引入 Options API 代码。
+- 业务代码严格归置在 `src/modules/<domain>/` 目录下，包含其 API 适配器、Store、路由与视图。禁止创建全局业务层级的 `src/views/` 或 `src/api/` 目录。
+- 跨模块基础设施置于 `src/core/`，领域无关的通用可复用逻辑置于 `src/shared/`。
+- 优先使用 Ant Design Vue 组件及其主题 Token（`src/core/styles/tokens.ts`）；禁止添加临时的 `.ant-*` 样式覆盖。
+- 统一使用 `@/shared/composables/useMessage` 中的 `useMessage()`，禁止使用静态 Ant Design Vue 消息 API。
+- 文本输入框默认初始化为 `''`；仅在真正需要三态逻辑时才使用 `null`。
+- 测试中优先通过 role、可见文本或 `data-testid` 定位元素；禁止通过 `.ant-*` 类名定位。
+
+## 类型与 API 规范
+
+- 将 TypeScript 错误视作构建失败。使用具体的强类型或 `unknown`，禁止随意使用 `any`。
+- 在 `contracts/openapi.yaml` 中定义接口契约与 DTO，并执行 `npm run api:generate`。
+- 业务层消费并按需重新导出生成的 DTO。严禁在业务端手写与 `src/core/api/generated/client.schemas.ts` 重复的请求/响应类型。
+- 模块 API 文件应保持为对 Orval 生成客户端的轻量适配层。组件、Store 和组合式函数不得直接导入 Axios。
+- 禁止手动修改 `src/core/api/generated/`。保持 Orval 配置为 `client: 'axios'`、`mode: 'tags-split'` 及使用自定义 Mutator；登录、刷新与登出策略通过 `override.operations` 显式选择，禁止根据 URL 字符串猜测认证策略。
+- 默认不引入 `@tanstack/vue-query`，除非经过明确的架构审批。
+
+## 认证与重试策略
+
+- Access Token 仅保存在内存中，Refresh Token 存储在 HttpOnly Cookie 中。基于 Cookie 认证的写操作严格执行 `koi_csrf` / `X-CSRF-Token` 双重提交防护。
+- 默认使用注入的 `setAuthRefreshHandler()` 机制，并注册完整会话失效处理器。请求必须携带内部 session epoch，并在等待刷新结束后再次校验；旧会话 401 不得影响新会话。
+- 跨来源绝对 URL 必须关闭 Cookie 与认证头，且不得触发主 API 的刷新、失效、跳转或全局通知。
+- 登出必须立即禁用刷新并通过可验证的持久化回退记录非敏感 logout intent，同时同步其他标签页；远程注销只消费一次性 Bearer/CSRF 快照，并允许服务端以当前 Refresh Cookie+CSRF 处理跨标签轮换后的过期 Bearer。冷启动不得用残留 HttpOnly Cookie 自动恢复已明确登出的会话。
+- 不要对同一个客户端重复挂载 `axios-auth-refresh`；可选的替代方案记录在 `docs/optional-axios-auth-refresh.md`。
+- `axios-retry` 仅针对 GET、HEAD 或 OPTIONS 请求的网络/临时故障最多重试两次。严禁重试写操作、Token 刷新请求、已取消请求或 401 响应。
+
+## 运行时与验证
+
+- 通过 `.nvmrc` 锁定 Node 24 LTS，并在验证与 CI 中统一使用 `npm ci`。
+- OpenAPI 契约与生成的客户端代码必须一并提交；依赖变更时必须将 `package.json` 与 `package-lock.json` 一并提交。
+- 在宣告任务完成前，必须完整执行适用的验证门禁：
+  `npm run api:verify`, `npm run format:check`, `npm run type-check`, `npm run lint`,
+  `npm run test`, `npm run test:coverage`, 以及 `npm run build`。
+- 涉及认证、路由、外壳、环境、Mock 或用户流程变更时，必须运行 `npm run test:e2e`。涉及运行时或依赖变更时，必须运行 `npm audit` 与干净安装校验。

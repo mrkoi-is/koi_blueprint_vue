@@ -9,19 +9,31 @@ interface UseApiState<T> {
   reset: () => void
 }
 
+/** useApi 请求 Hook 的可选配置项。 */
+export interface UseApiOptions<A extends unknown[]> {
+  /** 是否在组件挂载/初始化时立即触发请求。 */
+  immediate?: boolean
+  /** 立即触发时的初始调用入参。 */
+  initialArgs?: A
+}
+
 /**
- * Tiny request wrapper that gives a Vue-friendly reactive surface
- * (`data`, `loading`, `error`) around any async function — typically a domain
- * `api.ts` call. Use it inside `<script setup>` to wire a button click or an
- * `onMounted` fetch without juggling try/catch and refs manually.
+ * 轻量级异步请求响应式包装 Hook。
+ * 为任意异步函数（通常是业务模块的 `api.ts` 调用）提供 Vue 友好的响应式状态
+ * （`data`、`loading`、`error`），在 `<script setup>` 中轻松处理按钮点击或组件挂载加载。
+ *
+ * @param fn 异步请求函数
+ * @param options 可选配置项
  *
  * @example
- * const { data, loading, execute } = useApi(authApi.fetchProfile)
+ * ```ts
+ * const { data, loading, execute } = useApi(authApi.me)
  * onMounted(() => execute())
+ * ```
  */
 export function useApi<T, A extends unknown[]>(
   fn: (...args: A) => Promise<T>,
-  options: { immediate?: boolean; initialArgs?: A } = {}
+  options: UseApiOptions<A> = {}
 ): UseApiState<T> {
   const data = shallowRef<T | null>(null)
   const loading = ref(false)

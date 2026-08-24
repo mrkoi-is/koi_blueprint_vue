@@ -10,14 +10,8 @@ import { useMessage } from './useMessage'
  * 2. 本 composable 订阅事件并通过 `useMessage()` 显示
  * 3. 因为 `useMessage()` 基于 `<a-app>` 上下文，通知会跟随主题配色
  *
- * @example
- * ```vue
- * <!-- App.vue -->
- * <script setup lang="ts">
- * import { useApiNotifier } from '@/shared/composables/useApiNotifier'
- * useApiNotifier()
- * </script>
- * ```
+ * `ApiNotifierBridge.vue` mounts this composable beneath Ant Design Vue's
+ * `<a-app>` provider, so notifications always resolve the correct context.
  */
 export function useApiNotifier(): void {
   const { message } = useMessage()

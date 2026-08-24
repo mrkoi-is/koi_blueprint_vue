@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw, type Router } from 'vue-router'
+import { setUnauthorizedNavigationHandler } from '@/core/api'
 import './types'
 import { registerRouterGuards } from './guards'
 import { authRoutes } from '@/modules/auth/router'
@@ -14,7 +15,6 @@ const staticRoutes: RouteRecordRaw[] = [
     path: '/',
     name: 'layout-root',
     component: BasicLayout,
-    redirect: { name: 'dyn:dashboard' },
     meta: { layout: 'basic' },
     children: [
       // 动态路由将注入到此处
@@ -29,19 +29,39 @@ const staticRoutes: RouteRecordRaw[] = [
     meta: { requiresAuth: false, layout: 'blank', title: '403' }
   },
   {
+    path: '/503',
+    name: 'authorization-unavailable',
+    component: () => import('@/shared/components/ErrorPage.vue'),
+    props: {
+      status: '500',
+      title: 'Navigation unavailable',
+      subTitle: 'Your session is active, but permissions could not be loaded. Please try again.'
+    },
+    meta: {
+      requiresAuth: true,
+      skipAuthorizationBootstrap: true,
+      layout: 'blank',
+      title: 'Service unavailable'
+    }
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('@/shared/components/ErrorPage.vue'),
     props: { status: '404', title: 'Not found' },
-    meta: { requiresAuth: false, layout: 'blank', title: '404' }
+    meta: { requiresAuth: true, layout: 'blank', title: '404' }
   }
 ]
 
+/** 创建并初始化应用 Vue Router 实例。 */
 export function createAppRouter(): Router {
   const router = createRouter({
     history: createWebHistory(import.meta.env.BASE_URL),
     routes: staticRoutes,
     scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 }
+  })
+  setUnauthorizedNavigationHandler(() => {
+    void router.replace({ name: 'login' })
   })
   registerRouterGuards(router)
   return router

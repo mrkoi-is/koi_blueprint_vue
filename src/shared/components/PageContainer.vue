@@ -1,6 +1,9 @@
 <script setup lang="ts">
+/** 统一页面容器组件，提供标准化的页头标题、操作扩展区与主内容卡片包裹。 */
 interface Props {
+  /** 页面主标题 */
   title?: string
+  /** 页面副标题/说明文本 */
   description?: string
 }
 

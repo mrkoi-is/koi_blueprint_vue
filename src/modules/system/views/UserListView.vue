@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { Row as ARow, Col as ACol, Card as ACard, Table as ATable, Button as AButton } from 'ant-design-vue'
+import {
+  Row as ARow,
+  Col as ACol,
+  Card as ACard,
+  Table as ATable,
+  Button as AButton
+} from 'ant-design-vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import PageContainer from '@/shared/components/PageContainer.vue'
 
@@ -14,7 +20,13 @@ const columns = [
 ]
 
 const mockData = [
-  { key: '1', username: 'admin', displayName: 'Administrator', roles: 'SUPER_ADMIN', status: 'Active' },
+  {
+    key: '1',
+    username: 'admin',
+    displayName: 'Administrator',
+    roles: 'SUPER_ADMIN',
+    status: 'Active'
+  },
   { key: '2', username: 'user', displayName: 'Normal User', roles: 'USER', status: 'Active' }
 ]
 </script>

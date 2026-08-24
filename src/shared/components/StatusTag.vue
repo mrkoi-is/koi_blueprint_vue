@@ -2,10 +2,14 @@
 import { computed } from 'vue'
 import { Tag as ATag } from 'ant-design-vue'
 
+/** 状态类型标签字典。 */
 export type StatusKind = 'success' | 'processing' | 'warning' | 'error' | 'default'
 
+/** 通用状态标签组件 Props。 */
 interface Props {
+  /** 状态类别 */
   status?: StatusKind
+  /** 状态文本内容 */
   label?: string
 }
 

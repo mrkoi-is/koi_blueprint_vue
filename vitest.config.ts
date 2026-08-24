@@ -19,7 +19,13 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html'],
       include: ['src/**/*.{ts,vue}'],
-      exclude: ['src/**/*.d.ts', 'src/main.ts', 'src/auto-imports.d.ts', 'src/components.d.ts']
+      exclude: ['src/**/*.d.ts', 'src/main.ts', 'src/auto-imports.d.ts', 'src/components.d.ts'],
+      thresholds: {
+        statements: 40,
+        branches: 35,
+        functions: 20,
+        lines: 40
+      }
     }
   }
 })

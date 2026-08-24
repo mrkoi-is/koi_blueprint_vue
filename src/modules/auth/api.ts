@@ -1,39 +1,41 @@
-import { http } from '@/core/api'
-import type { MenuItemRaw } from '@/core/router/types'
+import { unwrapData } from '@/core/api/generated-helpers'
+import { getAuth } from '@/core/api/generated/auth/auth'
+import type {
+  AuthenticatedUser,
+  LoginRequest,
+  LoginResponse,
+  MenuItem,
+  RefreshResponse
+} from '@/core/api/generated/client.schemas'
 
-export interface LoginRequest {
-  username: string
-  password: string
-}
+const generatedAuthApi = getAuth()
 
-export interface LoginResponse {
-  token: string
-  refreshToken?: string
-  user: AuthenticatedUser
-}
-
-export interface AuthenticatedUser {
-  id: string
-  username: string
-  displayName?: string
-  roles: string[]
-}
-
+/** 认证业务模块 API 轻量适配器。 */
 export const authApi = {
+  /** 用户登录。 */
   login(payload: LoginRequest): Promise<LoginResponse> {
-    return http.post<LoginResponse, LoginRequest>('/v1/auth/login', payload, { skipAuth: true })
+    return generatedAuthApi.authLogin(payload).then(unwrapData)
   },
 
+  /** 刷新 Token 会话。 */
+  refresh(): Promise<RefreshResponse> {
+    return generatedAuthApi.authRefresh().then(unwrapData)
+  },
+
+  /** 获取当前登录用户信息。 */
   me(): Promise<AuthenticatedUser> {
-    return http.get<AuthenticatedUser>('/v1/auth/me')
+    return generatedAuthApi.authMe().then(unwrapData)
   },
 
-  logout(): Promise<void> {
-    return http.post<void>('/v1/auth/logout')
+  /** 用户登出并注销服务端会话。 */
+  async logout(): Promise<void> {
+    await generatedAuthApi.authLogout()
   },
 
-  /** 获取当前用户的菜单权限数据。 */
-  fetchMenus(): Promise<MenuItemRaw[]> {
-    return http.get<MenuItemRaw[]>('/v1/auth/menus')
+  /** 获取当前登录用户的权限菜单树。 */
+  fetchMenus(): Promise<MenuItem[]> {
+    return generatedAuthApi.authMenus().then(unwrapData)
   }
 }
+
+export type { AuthenticatedUser, LoginRequest, LoginResponse, MenuItem, RefreshResponse }

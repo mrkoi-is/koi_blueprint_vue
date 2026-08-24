@@ -1,119 +1,457 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import type { Router } from 'vue-router'
-import { setAuthToken, setRefreshToken } from '@/core/api'
-import { storage } from '@/shared/utils'
+import {
+  clearAuthState,
+  clearLogoutCredentials,
+  getAuthSessionEpoch,
+  getAuthToken,
+  refreshAuthSession,
+  replaceAuthSession,
+  runAuthCookieTransaction,
+  setAuthRefreshHandler,
+  setAuthToken
+} from '@/core/api'
 import {
   generateDynamicRoutes,
   addDynamicRoutes,
   resetDynamicRoutes,
   hasDynamicRoutes
 } from '@/core/router/dynamic'
-import { buildMenuTree, type MenuItem } from '@/core/router/menu'
-import type { MenuItemRaw } from '@/core/router/types'
+import { buildMenuTree, type MenuItem as NavigationMenuItem } from '@/core/router/menu'
 import { staticMenus } from '@/core/router/static-routes'
-import { authApi, type AuthenticatedUser, type LoginRequest } from './api'
+import { useTabStore } from '@/core/store/tabs'
+import { storage } from '@/shared/utils'
+import {
+  authApi,
+  type AuthenticatedUser,
+  type LoginRequest,
+  type LoginResponse,
+  type MenuItem,
+  type RefreshResponse
+} from './api'
 
 const USER_STORAGE_KEY = 'auth:user'
 const MENU_STORAGE_KEY = 'auth:menus'
+const MENU_PRINCIPAL_KEY = 'auth:menus:principal'
+const LOGOUT_INTENT_STORAGE_KEY = 'auth:logout-intent'
+const LOGOUT_INTENT_STORAGE_EVENT_KEY = `app:${LOGOUT_INTENT_STORAGE_KEY}`
+const LOGOUT_INTENT_COOKIE_NAME = 'koi_logout_intent'
+const LOGOUT_INTENT_BROADCAST_CHANNEL = 'koi-auth-session'
+const LOGOUT_INTENT_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
+
+let externalLogoutIntentHandler: (() => void) | null = null
+let logoutIntentStorageListenerInstalled = false
+let logoutIntentBroadcastChannel: BroadcastChannel | null = null
+
+function hasLogoutIntentCookie(): boolean {
+  if (typeof document === 'undefined') return false
+  try {
+    const prefix = `${LOGOUT_INTENT_COOKIE_NAME}=`
+    return document.cookie
+      .split(';')
+      .map((item) => item.trim())
+      .some((item) => item === `${prefix}1`)
+  } catch {
+    return false
+  }
+}
+
+function writeLogoutIntentCookie(enabled: boolean): boolean {
+  if (typeof document === 'undefined') return false
+  const secure = typeof window !== 'undefined' && window.location.protocol === 'https:'
+  try {
+    document.cookie = enabled
+      ? `${LOGOUT_INTENT_COOKIE_NAME}=1; Max-Age=${LOGOUT_INTENT_MAX_AGE_SECONDS}; Path=/; SameSite=Strict${secure ? '; Secure' : ''}`
+      : `${LOGOUT_INTENT_COOKIE_NAME}=; Max-Age=0; Path=/; SameSite=Strict${secure ? '; Secure' : ''}`
+    return hasLogoutIntentCookie() === enabled
+  } catch {
+    return false
+  }
+}
+
+function persistLogoutIntentMarker(): boolean {
+  const localStoragePersisted = storage.set(LOGOUT_INTENT_STORAGE_KEY, true)
+  const cookiePersisted = writeLogoutIntentCookie(true)
+  return localStoragePersisted || cookiePersisted
+}
+
+function clearLogoutIntentMarker(): void {
+  storage.remove(LOGOUT_INTENT_STORAGE_KEY)
+  writeLogoutIntentCookie(false)
+}
+
+function dispatchExternalLogoutIntent(): void {
+  try {
+    logoutIntentBroadcastChannel?.postMessage('logout')
+  } catch {
+    // storage event 与持久 Cookie 仍可作为同步和恢复边界。
+  }
+}
+
+function registerExternalLogoutIntentHandler(handler: () => void): void {
+  externalLogoutIntentHandler = handler
+  if (typeof window === 'undefined') return
+
+  if (!logoutIntentStorageListenerInstalled) {
+    window.addEventListener('storage', (event) => {
+      if (event.key === LOGOUT_INTENT_STORAGE_EVENT_KEY && event.newValue === 'true') {
+        externalLogoutIntentHandler?.()
+      }
+    })
+    logoutIntentStorageListenerInstalled = true
+  }
+
+  if (!logoutIntentBroadcastChannel && typeof window.BroadcastChannel === 'function') {
+    try {
+      logoutIntentBroadcastChannel = new window.BroadcastChannel(LOGOUT_INTENT_BROADCAST_CHANNEL)
+      logoutIntentBroadcastChannel.addEventListener('message', (event) => {
+        if (event.data === 'logout') externalLogoutIntentHandler?.()
+      })
+    } catch {
+      logoutIntentBroadcastChannel = null
+    }
+  }
+}
+
+function principalFingerprint(profile: AuthenticatedUser | null): string | null {
+  if (!profile) return null
+  return `${profile.id}:${profile.roles.slice().sort().join(',')}`
+}
 
 export const useAuthStore = defineStore('modules/auth', () => {
-  const user = ref<AuthenticatedUser | null>(storage.get<AuthenticatedUser>(USER_STORAGE_KEY))
-  const restoring = ref(false)
+  const initialLogoutIntent =
+    storage.get<boolean>(LOGOUT_INTENT_STORAGE_KEY) === true || hasLogoutIntentCookie()
+  const restoredUser = initialLogoutIntent ? null : storage.get<AuthenticatedUser>(USER_STORAGE_KEY)
+  const restoredPrincipal = principalFingerprint(restoredUser)
+  const storedMenuPrincipal = storage.get<string>(MENU_PRINCIPAL_KEY)
+  const restoredMenus =
+    restoredPrincipal && storedMenuPrincipal === restoredPrincipal
+      ? (storage.get<MenuItem[]>(MENU_STORAGE_KEY) ?? [])
+      : []
 
-  /** 后端返回的原始菜单数据。 */
-  const rawMenus = shallowRef<MenuItemRaw[]>(storage.get<MenuItemRaw[]>(MENU_STORAGE_KEY) ?? [])
-
-  /** 已生成的菜单树（供侧边栏渲染）。 */
-  const menuTree = computed<MenuItem[]>(() => {
-    if (rawMenus.value.length === 0) return []
-    const roles = user.value?.roles ?? []
-    // 构建菜单树时需要先生成路由，再从路由树构建菜单
-    const dynamicRoutes = generateDynamicRoutes(rawMenus.value, roles)
-    return buildMenuTree(dynamicRoutes)
-  })
-
-  const isAuthenticated = computed(() => user.value !== null)
-
-  function hasAnyRole(roles: readonly string[]): boolean {
-    if (!roles || roles.length === 0) return true
-    if (!user.value) return false
-    return roles.some((role) => user.value!.roles.includes(role))
+  if (restoredMenus.length === 0) {
+    storage.remove(MENU_STORAGE_KEY)
+    storage.remove(MENU_PRINCIPAL_KEY)
   }
 
-  /**
-   * 加载并注册动态路由。
-   * 在登录后或页面刷新恢复会话后调用。
-   */
-  /**
-   * 路由模式：static（前端定义）或 dynamic（后端 API 驱动）。
-   * 由环境变量 VITE_ROUTE_MODE 控制，默认 dynamic。
-   */
+  const user = ref<AuthenticatedUser | null>(restoredUser)
+  const accessToken = ref<string | null>(getAuthToken())
+  const rawMenus = shallowRef<MenuItem[]>(restoredMenus)
+  const currentPrincipal = ref<string | null>(restoredMenus.length > 0 ? restoredPrincipal : null)
+  const tabStore = useTabStore()
+  let activeRouter: Router | null = null
+  let loginAttempt = 0
+  let loginInFlight = false
+  let restorePromise: Promise<boolean> | null = null
+  let logoutPromise: Promise<void> | null = null
+  let authorizationGeneration = 0
+  let dynamicRouteLoad:
+    | {
+        router: Router
+        generation: number
+        epoch: number
+        principal: string | null
+        promise: Promise<void>
+      }
+    | undefined
+  let logoutIntent = initialLogoutIntent
   const routeMode = import.meta.env.VITE_ROUTE_MODE ?? 'dynamic'
 
-  async function loadDynamicRoutes(router: Router): Promise<void> {
-    if (hasDynamicRoutes()) return
+  const menuTree = computed<NavigationMenuItem[]>(() => {
+    if (rawMenus.value.length === 0) return []
+    const routes = generateDynamicRoutes(rawMenus.value, user.value?.roles ?? [])
+    return buildMenuTree(routes)
+  })
 
-    let menus = rawMenus.value
-    if (menus.length === 0) {
-      if (routeMode === 'static') {
-        // 静态模式：使用前端定义的路由，无需请求后端
-        menus = staticMenus
-      } else {
-        menus = await authApi.fetchMenus()
-      }
-      rawMenus.value = menus
-      storage.set(MENU_STORAGE_KEY, menus)
-    }
+  const isAuthenticated = computed(() => user.value !== null && accessToken.value !== null)
 
-    const roles = user.value?.roles ?? []
-    const routes = generateDynamicRoutes(menus, roles)
-    addDynamicRoutes(router, routes)
+  function bindRouter(router: Router): void {
+    activeRouter = router
   }
 
-  async function login(payload: LoginRequest, router: Router): Promise<void> {
-    const res = await authApi.login(payload)
-    setAuthToken(res.token)
-    if ('refreshToken' in res && typeof res.refreshToken === 'string') {
-      setRefreshToken(res.refreshToken)
-    }
-    user.value = res.user
-    storage.set(USER_STORAGE_KEY, res.user)
-
-    // 登录后立即加载动态路由
-    await loadDynamicRoutes(router)
-  }
-
-  async function restoreSession(router: Router): Promise<void> {
-    if (restoring.value) return
-    restoring.value = true
+  function runCleanupStep(label: string, cleanup: () => void): void {
     try {
-      const profile = await authApi.me()
-      user.value = profile
-      storage.set(USER_STORAGE_KEY, profile)
-      await loadDynamicRoutes(router)
-    } finally {
-      restoring.value = false
+      cleanup()
+    } catch (error) {
+      console.error(`[auth] Failed to clear ${label}.`, error)
     }
   }
 
-  async function logout(router: Router): Promise<void> {
-    try {
-      await authApi.logout()
-    } catch {
-      /* logout is best-effort */
-    }
-    setAuthToken(null)
-    setRefreshToken(null)
-    storage.remove(USER_STORAGE_KEY)
-    storage.remove(MENU_STORAGE_KEY)
+  function clearAuthorizationState(router?: Router): void {
+    authorizationGeneration += 1
+    const targetRouter = router ?? activeRouter
     rawMenus.value = []
+    if (targetRouter) {
+      runCleanupStep('dynamic routes', () => resetDynamicRoutes(targetRouter))
+    }
+    runCleanupStep('tabs', () => tabStore.reset())
+    runCleanupStep('menu storage', () => storage.remove(MENU_STORAGE_KEY))
+    runCleanupStep('menu principal storage', () => storage.remove(MENU_PRINCIPAL_KEY))
+  }
+
+  function persistSession(
+    response: LoginResponse | RefreshResponse,
+    router?: Router,
+    replaceSession = false
+  ): void {
+    const nextPrincipal = principalFingerprint(response.user)
+    if (replaceSession || currentPrincipal.value !== nextPrincipal) clearAuthorizationState(router)
+
+    if (replaceSession) replaceAuthSession(response.accessToken)
+    else setAuthToken(response.accessToken)
+    accessToken.value = response.accessToken
+    user.value = response.user
+    currentPrincipal.value = nextPrincipal
+    storage.set(USER_STORAGE_KEY, response.user)
+  }
+
+  function clearLocalSession(router?: Router): void {
+    runCleanupStep('HTTP authentication state', () => clearAuthState())
+    clearVisibleSession(router)
+  }
+
+  function clearVisibleSession(router?: Router): void {
+    accessToken.value = null
     user.value = null
-    resetDynamicRoutes(router)
+    currentPrincipal.value = null
+    clearAuthorizationState(router)
+    runCleanupStep('user storage', () => storage.remove(USER_STORAGE_KEY))
+  }
+
+  async function refreshAccessToken(): Promise<boolean> {
+    if (logoutIntent) return false
+    const epoch = getAuthSessionEpoch()
+    try {
+      const response = await runAuthCookieTransaction('refresh', async () => {
+        if (logoutIntent || epoch !== getAuthSessionEpoch()) return null
+        return authApi.refresh()
+      })
+      if (!response) return false
+      if (logoutIntent || epoch !== getAuthSessionEpoch()) return false
+      persistSession(response)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function enableAuthLifecycle(): void {
+    setAuthRefreshHandler(refreshAccessToken, clearLocalSession)
+  }
+
+  function applyExternalLogoutIntent(): void {
+    if (logoutIntent) return
+    loginAttempt += 1
+    logoutIntent = true
+    setAuthRefreshHandler(null)
+    runCleanupStep('HTTP authentication state', () => clearAuthState({ preserveSharedCSRF: true }))
+    clearVisibleSession()
+    if (activeRouter) {
+      try {
+        void activeRouter.replace({ name: 'login' }).catch((error) => {
+          console.error('[auth] Failed to navigate an externally logged-out tab.', error)
+        })
+      } catch (error) {
+        console.error('[auth] Failed to navigate an externally logged-out tab.', error)
+      }
+    }
+  }
+
+  registerExternalLogoutIntentHandler(applyExternalLogoutIntent)
+
+  setAuthRefreshHandler(logoutIntent ? null : refreshAccessToken, clearLocalSession)
+
+  function hasAnyRole(roles: readonly string[]): boolean {
+    if (roles.length === 0) return true
+    if (!user.value) return false
+    return roles.some((role) => user.value?.roles.includes(role))
+  }
+
+  function loadDynamicRoutes(router: Router, forceReload = false): Promise<void> {
+    bindRouter(router)
+    if (forceReload) {
+      authorizationGeneration += 1
+      let resetError: unknown
+      try {
+        resetDynamicRoutes(router)
+      } catch (error) {
+        resetError = error
+      }
+      rawMenus.value = []
+      storage.remove(MENU_STORAGE_KEY)
+      storage.remove(MENU_PRINCIPAL_KEY)
+      if (resetError) throw resetError
+    } else if (hasDynamicRoutes(router)) {
+      return Promise.resolve()
+    }
+
+    const generationAtStart = authorizationGeneration
+    const epochAtStart = getAuthSessionEpoch()
+    const principalAtStart = currentPrincipal.value
+    if (
+      !forceReload &&
+      dynamicRouteLoad?.router === router &&
+      dynamicRouteLoad.generation === generationAtStart &&
+      dynamicRouteLoad.epoch === epochAtStart &&
+      dynamicRouteLoad.principal === principalAtStart
+    ) {
+      return dynamicRouteLoad.promise
+    }
+
+    const pending = (async () => {
+      let menus = rawMenus.value
+      if (menus.length === 0) {
+        menus = routeMode === 'static' ? staticMenus : await authApi.fetchMenus()
+      }
+
+      if (
+        authorizationGeneration !== generationAtStart ||
+        getAuthSessionEpoch() !== epochAtStart ||
+        currentPrincipal.value !== principalAtStart ||
+        !user.value
+      ) {
+        return
+      }
+
+      const routes = generateDynamicRoutes(menus, user.value.roles)
+      if (routes.length === 0) {
+        throw new Error('Authorization menu contains no executable routes.')
+      }
+
+      if (rawMenus.value.length === 0) {
+        rawMenus.value = menus
+        storage.set(MENU_STORAGE_KEY, menus)
+        if (currentPrincipal.value) storage.set(MENU_PRINCIPAL_KEY, currentPrincipal.value)
+      }
+
+      addDynamicRoutes(router, routes)
+    })()
+    const wrapped = pending.finally(() => {
+      if (dynamicRouteLoad?.promise === wrapped) dynamicRouteLoad = undefined
+    })
+    dynamicRouteLoad = {
+      router,
+      generation: generationAtStart,
+      epoch: epochAtStart,
+      principal: principalAtStart,
+      promise: wrapped
+    }
+    return wrapped
+  }
+
+  async function login(payload: LoginRequest, router: Router): Promise<boolean> {
+    if (loginInFlight) return false
+    loginInFlight = true
+    const attempt = ++loginAttempt
+    bindRouter(router)
+    try {
+      const response = await runAuthCookieTransaction('login', async () => {
+        if (attempt !== loginAttempt) return null
+        return authApi.login(payload)
+      })
+      if (!response || attempt !== loginAttempt) return false
+
+      logoutIntent = false
+      clearLogoutIntentMarker()
+      persistSession(response, router, true)
+      enableAuthLifecycle()
+      return attempt === loginAttempt
+    } catch (error) {
+      if (attempt !== loginAttempt) return false
+      throw error
+    } finally {
+      loginInFlight = false
+    }
+  }
+
+  function restoreSession(router: Router): Promise<boolean> {
+    bindRouter(router)
+    if (restorePromise) return restorePromise
+    const restoreEpoch = getAuthSessionEpoch()
+    const pending = (async () => {
+      if (logoutIntent) {
+        clearLocalSession(router)
+        return false
+      }
+
+      if (!getAuthToken()) {
+        const refreshed = await refreshAuthSession()
+        if (logoutIntent || restoreEpoch !== getAuthSessionEpoch()) return false
+        if (!refreshed) {
+          clearLocalSession(router)
+          return false
+        }
+      }
+
+      if (logoutIntent || restoreEpoch !== getAuthSessionEpoch()) return false
+      const profile = await authApi.me()
+      if (logoutIntent || restoreEpoch !== getAuthSessionEpoch()) return false
+      accessToken.value = getAuthToken()
+      user.value = profile
+      const nextPrincipal = principalFingerprint(profile)
+      if (currentPrincipal.value !== nextPrincipal) clearAuthorizationState(router)
+      currentPrincipal.value = nextPrincipal
+      storage.set(USER_STORAGE_KEY, profile)
+      return true
+    })()
+    const wrapped = pending.finally(() => {
+      if (restorePromise === wrapped) restorePromise = null
+    })
+    restorePromise = wrapped
+    return wrapped
+  }
+
+  function logout(router: Router): Promise<void> {
+    bindRouter(router)
+    if (logoutPromise) return logoutPromise
+    loginAttempt += 1
+    let pending: Promise<void>
+    let transactionUnavailable = false
+    try {
+      // 先把远程注销排入同源锁队列；随后广播后产生的新登录只能排在它之后。
+      pending = runAuthCookieTransaction('logout', async () => {
+        try {
+          await authApi.logout()
+        } catch {
+          // 远程撤销遵循尽力而为原则，本地失效不依赖其成功。
+        } finally {
+          // 必须在释放 Web Lock 前清理旧登出凭据，避免排队中的新登录先建立 Cookie。
+          clearLogoutCredentials()
+        }
+      }).catch(() => {
+        // 锁请求自身被浏览器拒绝时没有发出远程请求，可直接完成旧凭据清理。
+        clearLogoutCredentials()
+      })
+    } catch {
+      // 不支持 Web Locks 时禁止发送无锁认证请求，但仍完成本地安全登出。
+      transactionUnavailable = true
+      pending = Promise.resolve()
+    }
+
+    logoutIntent = true
+    setAuthRefreshHandler(null)
+    clearAuthState({ preserveLogoutCredentials: true })
+    clearVisibleSession(router)
+    const markerPersisted = persistLogoutIntentMarker()
+    dispatchExternalLogoutIntent()
+    if (!markerPersisted) {
+      console.error(
+        '[auth] Failed to persist logout intent; automatic refresh remains disabled in this tab.'
+      )
+    }
+    if (transactionUnavailable) clearLogoutCredentials()
+
+    const wrapped = pending.finally(() => {
+      if (logoutPromise === wrapped) logoutPromise = null
+    })
+    logoutPromise = wrapped
+    return wrapped
   }
 
   return {
     user,
+    accessToken,
     isAuthenticated,
     menuTree,
     rawMenus,

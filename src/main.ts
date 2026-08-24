@@ -12,16 +12,16 @@ async function bootstrap(): Promise<void> {
 
   app.use(createAppPinia())
   app.use(createAppRouter())
-  
-  // Note: App store must be initialized before this point to get the locale
+
+  // 注意：必须在此之前初始化 Pinia，以便从 AppStore 读取持久化的语言配置。
   const appStore = useAppStore()
   app.use(createAppI18n(appStore.locale))
 
   app.directive('permission', vPermission)
 
   app.config.errorHandler = (err, _vm, info) => {
-    // Forward to your observability tool (Sentry, etc.) here.
-    // Keep a console fallback so dev errors stay visible.
+    // 此处可上报至业务的可观测性平台（如 Sentry 等）。
+    // 保留控制台输出以便在本地开发时快速定位排查。
     console.error('[app:error]', info, err)
   }
 

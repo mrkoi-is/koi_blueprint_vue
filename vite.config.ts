@@ -4,7 +4,36 @@ import { fileURLToPath, URL } from 'node:url'
 import Components from 'unplugin-vue-components/vite'
 import { AntDesignVueResolver } from 'unplugin-vue-components/resolvers'
 import AutoImport from 'unplugin-auto-import/vite'
-import { viteMockServe } from 'vite-plugin-mock'
+import { createMockApiPlugin } from './mock/index.ts'
+
+/** 按 node_modules 中的真实包名划分 vendor chunk，避免绝对工作区路径误命中。 */
+export function getVendorChunkName(id: string): string | undefined {
+  const normalizedId = id.replaceAll('\\', '/')
+  const marker = '/node_modules/'
+  const markerIndex = normalizedId.lastIndexOf(marker)
+  if (markerIndex < 0) return undefined
+
+  const [firstSegment, secondSegment] = normalizedId.slice(markerIndex + marker.length).split('/')
+  if (!firstSegment) return 'vendor'
+  const packageName = firstSegment.startsWith('@')
+    ? `${firstSegment}/${secondSegment ?? ''}`
+    : firstSegment
+
+  if (packageName === 'ant-design-vue' || packageName === '@ant-design/icons-vue') return 'antdv'
+  if (
+    packageName === 'vue' ||
+    packageName === 'vue-router' ||
+    packageName === 'vue-i18n' ||
+    packageName === 'pinia' ||
+    packageName.startsWith('@vue/')
+  ) {
+    return 'vue'
+  }
+  if (packageName === 'axios' || packageName === 'axios-retry' || packageName === 'dayjs') {
+    return 'utils'
+  }
+  return 'vendor'
+}
 
 // https://vite.dev/config/
 export default defineConfig(({ command, mode }) => {
@@ -34,11 +63,7 @@ export default defineConfig(({ command, mode }) => {
         dts: 'src/components.d.ts',
         dirs: ['src/shared/components']
       }),
-      viteMockServe({
-        mockPath: 'mock',
-        enable: command === 'serve' && useMock,
-        logger: true
-      })
+      createMockApiPlugin(command === 'serve' && useMock)
     ],
 
     resolve: {
@@ -74,19 +99,21 @@ export default defineConfig(({ command, mode }) => {
       reportCompressedSize: false,
       rollupOptions: {
         output: {
-          manualChunks(id) {
-            if (!id.includes('node_modules')) return undefined
-            if (id.includes('ant-design-vue') || id.includes('@ant-design/icons-vue')) return 'antdv'
-            if (id.includes('vue') || id.includes('pinia')) return 'vue'
-            if (id.includes('axios') || id.includes('dayjs')) return 'utils'
-            return 'vendor'
-          }
+          manualChunks: getVendorChunkName
         }
       }
     },
 
     optimizeDeps: {
-      include: ['vue', 'vue-router', 'pinia', 'axios', 'dayjs', 'ant-design-vue', '@ant-design/icons-vue']
+      include: [
+        'vue',
+        'vue-router',
+        'pinia',
+        'axios',
+        'dayjs',
+        'ant-design-vue',
+        '@ant-design/icons-vue'
+      ]
     }
   }
 })

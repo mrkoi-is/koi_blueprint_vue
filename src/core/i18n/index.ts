@@ -14,6 +14,11 @@ const messages = {
 
 export type MessageSchema = typeof zhCN
 
+/**
+ * 创建应用 vue-i18n 国际化实例。
+ *
+ * @param locale 默认初始语言代码（`'zh-CN'` 或 `'en-US'`）
+ */
 export function createAppI18n(locale: LocaleCode) {
   return createI18n<[MessageSchema], LocaleCode>({
     locale,

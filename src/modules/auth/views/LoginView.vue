@@ -28,9 +28,8 @@ const { message } = useMessage()
 const formRef = ref<FormInstance | null>(null)
 const submitting = ref(false)
 
-// AntDV `<a-input>` v-model requires `string`; we use empty-string sentinels
-// here (per AntDV form conventions). Domain models that need a true tri-state
-// (cleared / never-set / set) should use `null` in their store/api types.
+// Ant Design Vue 的 `<a-input>` v-model 要求使用 `string` 类型；遵循表单规范，
+// 此处表单默认值初始化为 `''`。仅在领域模型确有三态需求（已清除/未设置/已设置）时才使用 `null`。
 const formState = reactive<LoginForm>({
   username: '',
   password: ''
@@ -42,20 +41,32 @@ const rules = {
 }
 
 async function onSubmit(): Promise<void> {
-  const valid = await formRef.value?.validate().catch(() => false)
-  if (!valid) return
+  if (submitting.value) return
 
   submitting.value = true
   try {
-    await auth.login(
-      { username: formState.username, password: formState.password },
-      router
-    )
+    const valid = await formRef.value?.validate().catch(() => false)
+    if (!valid) return
+
+    let accepted = false
+    try {
+      accepted = await auth.login(
+        { username: formState.username, password: formState.password },
+        router
+      )
+    } catch (err) {
+      const text = err instanceof ApiError ? err.message : 'Login failed, please try again.'
+      message.error(text)
+      return
+    }
+    if (!accepted) return
+
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    await router.replace(redirect)
-  } catch (err) {
-    const text = err instanceof ApiError ? err.message : 'Login failed, please try again.'
-    message.error(text)
+    try {
+      await router.replace(redirect)
+    } catch {
+      message.error('Signed in, but navigation failed. Please reload or try again.')
+    }
   } finally {
     submitting.value = false
   }

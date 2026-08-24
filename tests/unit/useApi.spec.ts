@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useApi } from '@/shared/composables/useApi'
-import { ref } from 'vue'
 
 describe('useApi Composable', () => {
   beforeEach(() => {
@@ -20,7 +19,7 @@ describe('useApi Composable', () => {
 
     const promise = execute()
     expect(loading.value).toBe(true)
-    
+
     await promise
 
     expect(loading.value).toBe(false)
@@ -47,7 +46,7 @@ describe('useApi Composable', () => {
   it('supports immediate execution', async () => {
     const mockFetcher = vi.fn().mockResolvedValue('Immediate Result')
     const { data } = useApi(mockFetcher, { immediate: true })
-    
+
     // Allow macro-task queue to flush if needed, but immediate in setup
     // usually means it starts right away.
     await vi.runAllTimersAsync()

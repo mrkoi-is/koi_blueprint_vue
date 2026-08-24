@@ -26,7 +26,10 @@ function onTabChange(key: string | number): void {
   if (tab) void router.push(tab.key)
 }
 
-function onTabEdit(key: MouseEvent | KeyboardEvent | string | number, action: 'add' | 'remove' | string): void {
+function onTabEdit(
+  key: MouseEvent | KeyboardEvent | string | number,
+  action: 'add' | 'remove' | string
+): void {
   if (action === 'remove' && typeof key === 'string') {
     const target = tabStore.removeTab(key)
     if (target) void router.push(target)
@@ -57,11 +60,7 @@ function onCloseAll(): void {
       @change="onTabChange"
       @edit="onTabEdit"
     >
-      <ATabPane
-        v-for="tab in tabStore.tabs"
-        :key="tab.key"
-        :closable="tab.closable"
-      >
+      <ATabPane v-for="tab in tabStore.tabs" :key="tab.key" :closable="tab.closable">
         <template #tab>
           <ADropdown :trigger="['contextmenu']">
             <span :data-testid="`tab-item-${tab.name}`">{{ tab.title }}</span>
@@ -71,7 +70,12 @@ function onCloseAll(): void {
                   key="close-current"
                   :disabled="!tab.closable"
                   data-testid="tab-close-current"
-                  @click="() => { const t = tabStore.removeTab(tab.key); if (t) void router.push(t) }"
+                  @click="
+                    () => {
+                      const t = tabStore.removeTab(tab.key)
+                      if (t) void router.push(t)
+                    }
+                  "
                 >
                   关闭当前
                 </AMenuItem>

@@ -1,11 +1,11 @@
 import { App as AntApp } from 'ant-design-vue'
 
 /**
- * Theme-aware Ant Design Vue message/notification/modal hooks.
+ * 获取具备 Ant Design Vue 主题上下文的 message / notification / modal 实例 Hook。
  *
- * IMPORTANT (per AGENTS.md): the root `App.vue` must wrap content in
- * `<a-app>`. Without it these hooks fall back to the static API which loses
- * theme context. Always use this composable from within the app subtree.
+ * 重要约束（遵循项目规范）：根组件 `App.vue` 必须包裹在 `<a-app>` 容器内。
+ * 若脱离 `<a-app>` 上下文调用，将降级为静态 API 并丢失主题配置。
+ * 请务必在组件树上下文内部使用此组合式函数。
  */
 export function useMessage() {
   return AntApp.useApp()

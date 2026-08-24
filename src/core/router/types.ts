@@ -1,47 +1,26 @@
 import 'vue-router'
+import type { MenuItem } from '@/core/api/generated/client.schemas'
 
 declare module 'vue-router' {
   interface RouteMeta {
-    /** Document title fragment; the router updates `document.title` from it. */
+    /** 文档页面标题片段；路由切换时会自动同步至 `document.title`。 */
     title?: string
-    /** Whether the route requires an authenticated session. Defaults to `true`. */
+    /** 是否需要登录认证才能访问。默认为 `true`。 */
     requiresAuth?: boolean
-    /** Optional role gate. The auth store must include at least one of these. */
+    /** 是否跳过权限菜单初始化；仅用于授权初始化失败后的可重试错误页。 */
+    skipAuthorizationBootstrap?: boolean
+    /** 可选的角色权限限制列表。当前用户必须拥有其中至少一个角色。 */
     roles?: readonly string[]
-    /** Skip the main `<BasicLayout>` shell (e.g. for login, error pages). */
+    /** 布局外壳类型（`'basic'` 为主外壳，`'blank'` 为空白布局，如登录页或错误页）。 */
     layout?: 'basic' | 'blank'
-    /** Icon name string for the sidebar menu (e.g. "DashboardOutlined"). */
+    /** 侧边栏菜单图标名称（例如 `"DashboardOutlined"`）。 */
     icon?: string
-    /** If true, the route is accessible but hidden from the sidebar menu. */
+    /** 是否在侧边栏菜单中隐藏。为 `true` 时路由依然可访问但不显示在菜单中。 */
     hidden?: boolean
-    /** Sort order for menu rendering. Lower values appear first. */
+    /** 菜单排序权重。数值越小排序越靠前。 */
     order?: number
   }
 }
 
-/**
- * 后端返回的菜单数据结构。
- * 由 `generateDynamicRoutes()` 转换为 `RouteRecordRaw[]`。
- */
-export interface MenuItemRaw {
-  /** 路由路径（相对于父级，如 "dashboard" 或 "system/role"） */
-  path: string
-  /** 路由名称（唯一标识） */
-  name: string
-  /** 菜单标题 */
-  title: string
-  /** 图标名称（对应 @ant-design/icons-vue 组件名） */
-  icon?: string
-  /** 视图组件路径（相对于 modules/，如 "dashboard/views/DashboardView"） */
-  component?: string
-  /** 重定向路径 */
-  redirect?: string
-  /** 允许访问的角色列表 */
-  roles?: string[]
-  /** 子菜单 */
-  children?: MenuItemRaw[]
-  /** 隐藏菜单但可访问 */
-  hidden?: boolean
-  /** 排序权重（小的在前） */
-  order?: number
-}
+/** 供动态路由系统消费的 OpenAPI 生成菜单契约类型。 */
+export type MenuItemRaw = MenuItem

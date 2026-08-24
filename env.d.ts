@@ -5,8 +5,10 @@ interface ImportMetaEnv {
   readonly VITE_APP_TITLE: string
   /** Base URL used by the centralized Axios client. */
   readonly VITE_API_BASE_URL: string
-  /** "true" | "false" — toggles vite-plugin-mock during development. */
-  readonly VITE_USE_MOCK: string
+  /** Enables the built-in Vite mock middleware while serving locally. */
+  readonly VITE_USE_MOCK: 'true' | 'false'
+  /** Selects frontend-owned static routes or backend-driven dynamic menus. */
+  readonly VITE_ROUTE_MODE: 'static' | 'dynamic'
 }
 
 interface ImportMeta {

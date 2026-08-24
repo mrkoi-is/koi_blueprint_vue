@@ -14,9 +14,9 @@ interface PersistedState {
 }
 
 /**
- * Global UI/app-shell preferences. Domain stores live inside their own
- * `src/modules/{domain}/store.ts` files — this store only owns
- * cross-cutting application state.
+ * 全局 UI 与应用外壳偏好设置 Store。
+ * 业务领域状态应置于各自的 `src/modules/{domain}/store.ts` 中，
+ * 本 Store 仅负责管理跨模块的通用应用状态（主题明暗、语言、侧边栏折叠等）。
  */
 export const useAppStore = defineStore('core/app', () => {
   const persisted = (storage.get<PersistedState>(PREFERENCES_KEY) ?? {}) as Partial<PersistedState>

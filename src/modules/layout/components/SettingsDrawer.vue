@@ -16,8 +16,10 @@ function open(): void {
   visible.value = true
 }
 
-function onLocaleChange(value: any): void {
-  appStore.setLocale(value as LocaleCode)
+function onLocaleChange(value: unknown): void {
+  if (value === 'zh-CN' || value === 'en-US') {
+    appStore.setLocale(value satisfies LocaleCode)
+  }
 }
 
 defineExpose({ open })

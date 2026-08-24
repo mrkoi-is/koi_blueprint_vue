@@ -1,9 +1,9 @@
 /**
- * Typed, exception-safe wrapper around `window.localStorage`.
+ * 类型安全、异常安全的 `window.localStorage` 封装工具。
  *
- * - Always JSON-encodes/decodes.
- * - Never throws on quota/serialization errors; returns `null` instead.
- * - Centralizes the storage namespace so a single `app:` prefix is enforced.
+ * - 自动进行 JSON 序列化与反序列化。
+ * - 捕获配额超限或序列化异常，安全降级返回 `null` 而不中断应用。
+ * - 统一添加 `app:` 命名空间前缀，避免与其他应用的存储键冲突。
  */
 
 const NAMESPACE = 'app:'
@@ -12,7 +12,13 @@ function key(name: string): string {
   return name.startsWith(NAMESPACE) ? name : `${NAMESPACE}${name}`
 }
 
+/** 本地持久化存储工具对象。 */
 export const storage = {
+  /**
+   * 获取并解析指定键的存储值。
+   *
+   * @param name 存储键名（无需手动携带前缀）
+   */
   get<T>(name: string): T | null {
     try {
       const raw = window.localStorage.getItem(key(name))
@@ -22,43 +28,34 @@ export const storage = {
     }
   },
 
-  set<T>(name: string, value: T): void {
+  /**
+   * 存储指定键值对（自动 JSON 序列化）。
+   *
+   * @param name 存储键名
+   * @param value 存储值
+   * @returns 仅当写入值可立即读回时返回 `true`
+   */
+  set<T>(name: string, value: T): boolean {
     try {
-      window.localStorage.setItem(key(name), JSON.stringify(value))
+      const serialized = JSON.stringify(value)
+      if (serialized === undefined) return false
+      window.localStorage.setItem(key(name), serialized)
+      return window.localStorage.getItem(key(name)) === serialized
     } catch {
-      /* swallow quota / serialization errors */
+      return false
     }
   },
 
   /**
-   * 读取原始字符串值（不经过 JSON 反序列化）。
-   * 适用于 JWT token 等本身就是字符串的值。
+   * 移除指定存储键。
+   *
+   * @param name 存储键名
    */
-  getRaw(name: string): string | null {
-    try {
-      return window.localStorage.getItem(key(name))
-    } catch {
-      return null
-    }
-  },
-
-  /**
-   * 写入原始字符串值（不经过 JSON 序列化）。
-   * 适用于 JWT token 等本身就是字符串的值。
-   */
-  setRaw(name: string, value: string): void {
-    try {
-      window.localStorage.setItem(key(name), value)
-    } catch {
-      /* swallow quota errors */
-    }
-  },
-
   remove(name: string): void {
     try {
       window.localStorage.removeItem(key(name))
     } catch {
-      /* ignore */
+      /* 静默处理移除异常 */
     }
   }
 }

@@ -1,5 +1,6 @@
 import { createPinia, type Pinia } from 'pinia'
 
+/** 创建并初始化应用 Pinia 状态管理实例。 */
 export function createAppPinia(): Pinia {
   return createPinia()
 }

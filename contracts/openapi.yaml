@@ -1,0 +1,379 @@
+openapi: 3.0.3
+info:
+  title: Koi Blueprint API
+  version: 1.0.0
+  description: Example contract used to generate the blueprint authentication client.
+servers:
+  - url: /api/v1
+tags:
+  - name: Auth
+    description: Browser authentication and session endpoints.
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: authLogin
+      summary: Sign in with a username and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponseEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: authRefresh
+      summary: Rotate the HttpOnly refresh cookie and issue a new access token
+      security:
+        - refreshCookie: []
+          csrfCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Refreshed session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshResponseEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: authMe
+      summary: Get the authenticated user
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponseEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: authLogout
+      summary: Revoke the browser session
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+        - refreshCookie: []
+          csrfCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Logout result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponseEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+  /auth/menus:
+    get:
+      tags: [Auth]
+      operationId: authMenus
+      summary: Get the current user's menu tree
+      responses:
+        '200':
+          description: Menu tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuResponseEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+components:
+  responses:
+    Unauthenticated:
+      description: Authentication is missing, expired, or invalid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponseEnvelope'
+    Forbidden:
+      description: The authenticated principal is not allowed to perform the operation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponseEnvelope'
+    ValidationFailed:
+      description: The request payload or security proof is invalid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponseEnvelope'
+    TooManyRequests:
+      description: The request was rate limited
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying
+          schema:
+            type: integer
+            minimum: 0
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponseEnvelope'
+    UnexpectedError:
+      description: Unexpected API error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponseEnvelope'
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: koi_refresh
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    csrfCookie:
+      type: apiKey
+      in: cookie
+      name: koi_csrf
+  schemas:
+    ApiResponse:
+      type: object
+      required: [code, message, requestId]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+        details:
+          nullable: true
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          format: password
+    AuthenticatedUser:
+      type: object
+      required: [id, username, roles]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+    LoginResponse:
+      type: object
+      required: [accessToken, expiresAt, user]
+      properties:
+        accessToken:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/AuthenticatedUser'
+    RefreshResponse:
+      type: object
+      required: [accessToken, expiresAt, user]
+      properties:
+        accessToken:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/AuthenticatedUser'
+    MenuLeafItem:
+      description: A renderable menu leaf. Leaf nodes must resolve a Vue component.
+      type: object
+      additionalProperties: false
+      required: [path, name, title, component]
+      properties:
+        path:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+        icon:
+          type: string
+        component:
+          type: string
+          minLength: 1
+        redirect:
+          type: string
+          minLength: 1
+        roles:
+          type: array
+          items:
+            type: string
+        hidden:
+          type: boolean
+        order:
+          type: integer
+    MenuContainerItem:
+      description: A menu container with at least one child route.
+      type: object
+      additionalProperties: false
+      required: [path, name, title, children]
+      properties:
+        path:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+        icon:
+          type: string
+        component:
+          description: Optional layout component for a container route.
+          type: string
+          minLength: 1
+        redirect:
+          type: string
+          minLength: 1
+        roles:
+          type: array
+          items:
+            type: string
+        children:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/MenuItem'
+        hidden:
+          type: boolean
+        order:
+          type: integer
+    MenuItem:
+      oneOf:
+        - $ref: '#/components/schemas/MenuLeafItem'
+        - $ref: '#/components/schemas/MenuContainerItem'
+    LoginResponseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LoginResponse'
+    ErrorResponseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              nullable: true
+    RefreshResponseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/RefreshResponse'
+    UserResponseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/AuthenticatedUser'
+    BooleanResponseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: boolean
+    MenuResponseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/MenuItem'
+security:
+  - bearerAuth: []

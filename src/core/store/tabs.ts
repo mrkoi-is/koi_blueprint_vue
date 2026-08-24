@@ -39,9 +39,7 @@ export const useTabStore = defineStore('core/tabs', () => {
    * 需要被 KeepAlive 缓存的路由名称集合。
    * 由已打开标签的 name 字段收集而来。
    */
-  const cachedViews = computed<string[]>(() =>
-    tabs.value.map((tab) => tab.name).filter(Boolean)
-  )
+  const cachedViews = computed<string[]>(() => tabs.value.map((tab) => tab.name).filter(Boolean))
 
   /**
    * 从路由对象中提取标签项信息。
@@ -58,13 +56,14 @@ export const useTabStore = defineStore('core/tabs', () => {
       name,
       path: route.path,
       closable: name !== HOME_ROUTE_NAME,
-      query: Object.keys(route.query).length > 0
-        ? Object.fromEntries(
-            Object.entries(route.query).filter(
-              (entry): entry is [string, string] => typeof entry[1] === 'string'
+      query:
+        Object.keys(route.query).length > 0
+          ? Object.fromEntries(
+              Object.entries(route.query).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string'
+              )
             )
-          )
-        : undefined
+          : undefined
     }
   }
 
@@ -118,9 +117,7 @@ export const useTabStore = defineStore('core/tabs', () => {
     const index = tabs.value.findIndex((t) => t.key === key)
     if (index === -1) return
 
-    tabs.value = tabs.value.filter(
-      (t, i) => i <= index || !t.closable
-    )
+    tabs.value = tabs.value.filter((t, i) => i <= index || !t.closable)
 
     // 如果当前激活标签被关闭了，切换到指定标签
     if (!tabs.value.find((t) => t.key === activeKey.value)) {
@@ -139,6 +136,12 @@ export const useTabStore = defineStore('core/tabs', () => {
     return null
   }
 
+  /** 清除当前会话的全部标签和 KeepAlive 视图。 */
+  function reset(): void {
+    tabs.value = []
+    activeKey.value = ''
+  }
+
   return {
     tabs,
     activeKey,
@@ -147,6 +150,7 @@ export const useTabStore = defineStore('core/tabs', () => {
     removeTab,
     removeOtherTabs,
     removeTabsToRight,
-    removeAllTabs
+    removeAllTabs,
+    reset
   }
 })
