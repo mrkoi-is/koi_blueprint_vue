@@ -1,4 +1,13 @@
-import { ref, shallowRef, type Ref, type ShallowRef } from 'vue'
+import { observations } from '@/core/observations'
+import {
+  getCurrentScope,
+  onScopeDispose,
+  nextTick,
+  ref,
+  shallowRef,
+  type Ref,
+  type ShallowRef
+} from 'vue'
 import type { ApiError } from '@/core/api'
 
 interface UseApiState<T> {
@@ -35,26 +44,57 @@ export function useApi<T, A extends unknown[]>(
   fn: (...args: A) => Promise<T>,
   options: UseApiOptions<A> = {}
 ): UseApiState<T> {
+  return useTracedApi<T, A>((_trace, ...args) => fn(...args), options)
+}
+
+export interface ApiTrace {
+  readonly headers: { readonly 'X-Koi-Trace': string; readonly 'X-Koi-Parent': string }
+}
+
+/** 需要跨异步边界时显式将 trace.headers 交给当前请求。 */
+export function useTracedApi<T, A extends unknown[]>(
+  fn: (trace: ApiTrace, ...args: A) => Promise<T>,
+  options: UseApiOptions<A> = {}
+): UseApiState<T> {
   const data = shallowRef<T | null>(null)
   const loading = ref(false)
   const error = shallowRef<ApiError | Error | null>(null)
+  let latestRequest = 0
+  if (getCurrentScope())
+    onScopeDispose(() => {
+      latestRequest++
+    })
 
   async function execute(...args: unknown[]): Promise<T | null> {
+    const request = ++latestRequest
+    const task = observations.begin('api.operation')
     loading.value = true
     error.value = null
     try {
-      const result = await fn(...(args as A))
-      data.value = result
+      const result = await fn(
+        { headers: { 'X-Koi-Trace': task.id, 'X-Koi-Parent': task.span } },
+        ...(args as A)
+      )
+      task.finish(request === latestRequest ? 'ok' : 'cancelled')
+      if (request === latestRequest) {
+        const apply = observations.begin('api.apply', task.id, task.span)
+        data.value = result
+        void nextTick().then(() => apply.finish(request === latestRequest ? 'ok' : 'cancelled'))
+      }
       return result
     } catch (err) {
-      error.value = err instanceof Error ? err : new Error(String(err))
+      task.finish(request === latestRequest ? 'failed' : 'cancelled')
+      if (request === latestRequest) {
+        error.value = err instanceof Error ? err : new Error(String(err))
+      }
       return null
     } finally {
-      loading.value = false
+      if (request === latestRequest) loading.value = false
     }
   }
 
   function reset(): void {
+    latestRequest++
     data.value = null
     error.value = null
     loading.value = false

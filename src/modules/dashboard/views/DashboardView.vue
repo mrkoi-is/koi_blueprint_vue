@@ -9,10 +9,15 @@ import {
 } from 'ant-design-vue'
 import PageContainer from '@/shared/components/PageContainer.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
-import { useApi } from '@/shared/composables/useApi'
+import { traceGeneratedRequest } from '@/core/api/mutator'
+import { useTracedApi } from '@/shared/composables/useApi'
 import { authApi } from '@/modules/auth/api'
 
-const { data: profile, loading, execute } = useApi(authApi.me)
+const {
+  data: profile,
+  loading,
+  execute
+} = useTracedApi(({ headers }) => traceGeneratedRequest(headers, authApi.me))
 
 onMounted(() => execute())
 </script>

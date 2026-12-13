@@ -4,6 +4,7 @@
  * 注册 Cmd+K (Mac) / Ctrl+K (Windows) 快捷键，
  * 提供模态框状态和搜索功能。
  */
+import { observations } from '@/core/observations'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/modules/auth/store'
@@ -32,10 +33,19 @@ export function useGlobalSearch() {
   /** 模糊匹配的搜索结果。 */
   const results = computed<MenuItem[]>(() => {
     if (!searchQuery.value.trim()) return []
-    const query = searchQuery.value.toLowerCase()
-    return flattenMenus(authStore.menuTree).filter(
-      (item) => item.label.toLowerCase().includes(query) || item.path.toLowerCase().includes(query)
-    )
+    const work = observations.begin('search.derive')
+    try {
+      const query = searchQuery.value.toLowerCase()
+      const found = flattenMenus(authStore.menuTree).filter(
+        (item) =>
+          item.label.toLowerCase().includes(query) || item.path.toLowerCase().includes(query)
+      )
+      work.finish()
+      return found
+    } catch (error) {
+      work.finish('failed')
+      throw error
+    }
   })
 
   function open(): void {

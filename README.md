@@ -176,3 +176,7 @@ npm run test
 | `eslint.config.js`        | Vue 与 TypeScript 的 ESLint Flat Config 配置文件。   |
 | `.husky/pre-commit`       | 每次 Git Commit 前自动运行 lint-staged。             |
 | `AGENTS.md`               | 仓库特定的协作开发规范与规则。                       |
+
+## 本机性能诊断
+
+运行 `npm run performance` 检查诊断规则。该命令与 `npm test` 的前置检查需要 Python 3.11 或更高版本。启动、路由、接口重试及页面更新的采集与关闭方式见[性能诊断](docs/performance.md)。

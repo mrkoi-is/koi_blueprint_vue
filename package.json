@@ -58,6 +58,8 @@
     "fsevents@2.3.3": true
   },
   "scripts": {
+    "performance": "python3 -B scripts/performance/check.py",
+    "pretest": "npm run performance",
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",

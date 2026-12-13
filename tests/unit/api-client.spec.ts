@@ -1,7 +1,12 @@
+import { useTracedApi } from '@/shared/composables/useApi'
+import { observations } from '@/core/observations'
+import { traceGeneratedRequest } from '@/core/api/mutator'
+import { authApi } from '@/modules/auth/api'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MockAdapter from 'axios-mock-adapter'
 import type { AxiosRequestConfig } from 'axios'
 import {
+  apiClient,
   clearAuthState,
   clearLogoutCredentials,
   createApiClient,
@@ -36,6 +41,50 @@ describe('HTTP API client', () => {
     document.cookie = 'koi_csrf=; Max-Age=0; Path=/'
     client = createApiClient('http://localhost:8080/api', { retryDelay: () => 0 })
     mockAdapter = new MockAdapter(client)
+  })
+
+  it('correlates a real client interceptor and a composable through nextTick', async () => {
+    mockAdapter
+      .onGet('/query')
+      .reply(200, { code: 'OK', message: 'ok', requestId: 'r', data: 'ready' })
+    const api = useTracedApi<string, []>(async ({ headers }) => {
+      const res = await client.get<string>('/query', { headers })
+      expect(res.config.headers.get('X-Koi-Attempt')).toBe('1')
+      expect(res.config.headers.get('X-Koi-Parent')).not.toBe(headers['X-Koi-Parent'])
+      return res.data
+    })
+    await api.execute()
+    await Promise.resolve()
+    const rows = observations.snapshot().recent
+    const op = rows.filter((r) => r.action === 'api.operation').pop()
+    const connected = rows.filter((r) => r.id === op?.id)
+    expect(connected.map((r) => r.action)).toEqual(['http.request', 'api.operation', 'api.apply'])
+    expect(connected[0]?.parentSpan).toBe(op?.span)
+    expect(api.data.value).toBe('ready')
+  })
+
+  it('追踪同一重试的不同尝试，外部来源不附带内部标识', async () => {
+    mockAdapter
+      .onGet('/retry-trace')
+      .replyOnce(503)
+      .onGet('/retry-trace')
+      .reply(200, { code: 'OK', message: 'ok', requestId: 'r', data: 1 })
+    await client.get('/retry-trace')
+    const [a, b] = mockAdapter.history.get
+    expect(a?.headers?.['X-Koi-Trace']).toMatch(/^[a-f0-9]{32}$/)
+    expect(b?.headers?.['X-Koi-Trace']).toBe(a?.headers?.['X-Koi-Trace'])
+    expect(b?.headers?.['X-Koi-Parent']).not.toBe(a?.headers?.['X-Koi-Parent'])
+    expect(b?.headers?.['X-Koi-Attempt']).toBe('2')
+    mockAdapter.onGet('https://example.org/other').reply(200, {})
+    const result = await client.get('https://example.org/other', {
+      headers: {
+        'X-Koi-Trace': 'a'.repeat(32),
+        'X-Koi-Parent': 'b'.repeat(16),
+        'X-Koi-Attempt': '1'
+      }
+    })
+    for (const key of ['Trace', 'Parent', 'Attempt'])
+      expect(result.config.headers.has('X-Koi-' + key)).toBe(false)
   })
 
   it('keeps the access token in memory and sends credential cookies', async () => {
@@ -524,4 +573,28 @@ describe('HTTP API client', () => {
       })
     }
   )
+})
+
+it('关联仪表盘生成请求，同时隔离并发调用和同步异常', async () => {
+  const mock = new MockAdapter(apiClient)
+  mock
+    .onGet('/auth/me')
+    .reply(200, { code: 'OK', message: 'ok', requestId: 'r', data: { id: 'example' } })
+  try {
+    const headers = { 'X-Koi-Trace': 'a'.repeat(32), 'X-Koi-Parent': 'c'.repeat(16) }
+    expect(() =>
+      traceGeneratedRequest(headers, () => {
+        throw new Error('setup')
+      })
+    ).toThrow('setup')
+    const free = authApi.me()
+    const tagged = traceGeneratedRequest(headers, authApi.me)
+    const other = authApi.me()
+    await Promise.all([free, tagged, other])
+    const ids = mock.history.get.map((call) => call.headers?.['X-Koi-Trace'])
+    expect(ids[1]).toBe(headers['X-Koi-Trace'])
+    expect(new Set(ids).size).toBe(3)
+  } finally {
+    mock.restore()
+  }
 })

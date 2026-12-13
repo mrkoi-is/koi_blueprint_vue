@@ -84,3 +84,7 @@ npm run build
 - 凡涉及用户可见行为、依赖/运行时、契约或架构变更，必须同步更新 [`CHANGELOG.md`](CHANGELOG.md)；在正式发版前记录在 `Unreleased` 章节下。
 - 坚持以实际执行证据为准进行客观陈述，避免主观性等级评分或“零缺陷”等武断说法。
 - 确保所有 Markdown 内部相对链接有效，并在交付前使用 Prettier 格式化文档。
+
+## 性能诊断入口
+
+卡顿、延迟、内存增长或回归验证时读取 `.codex/skills/performance-review/SKILL.md`。本地脚本和平台测量分别判定。

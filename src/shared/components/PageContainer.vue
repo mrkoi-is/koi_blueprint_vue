@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, ref } from 'vue'
+import { observations } from '@/core/observations'
 /** 统一页面容器组件，提供标准化的页头标题、操作扩展区与主内容卡片包裹。 */
 interface Props {
   /** 页面主标题 */
@@ -13,10 +15,39 @@ defineSlots<{
   extra(): unknown
   footer(): unknown
 }>()
+const page = ref<HTMLElement>()
+const view = observations.begin('page.inViewport')
+let observer: IntersectionObserver | undefined
+function stop() {
+  observer?.disconnect()
+  observer = undefined
+}
+onMounted(() => {
+  if (!page.value || typeof IntersectionObserver === 'undefined') {
+    observations.observe('unsupported.intersection', 0)
+    view.finish('cancelled')
+    return
+  }
+  try {
+    observer = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return
+      view.finish(document.visibilityState === 'hidden' ? 'cancelled' : 'ok')
+      stop()
+    })
+    observer.observe(page.value)
+  } catch {
+    stop()
+    view.finish('failed')
+  }
+})
+onUnmounted(() => {
+  stop()
+  view.finish('cancelled')
+})
 </script>
 
 <template>
-  <section class="page-container" data-testid="page-container">
+  <section ref="page" class="page-container" data-testid="page-container">
     <header v-if="title || $slots.extra" class="page-container__header">
       <div class="page-container__title-block">
         <h1 v-if="title" class="page-container__title">{{ title }}</h1>

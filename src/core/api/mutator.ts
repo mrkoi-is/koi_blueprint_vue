@@ -2,6 +2,20 @@ import type { AxiosRequestConfig } from 'axios'
 import { apiClient, isApiEnvelope, reportApiError, type RequestExtras } from './client'
 import { ApiError } from './types'
 
+type Headers = { readonly 'X-Koi-Trace': string; readonly 'X-Koi-Parent': string }
+let nextHeaders: Headers | undefined
+
+/** 仅包住一个同步构造请求的生成函数。请求配置在首个 await 前复制，不跨异步任务共享。 */
+export function traceGeneratedRequest<T>(headers: Headers, invoke: () => Promise<T>): Promise<T> {
+  const previous = nextHeaders
+  nextHeaders = headers
+  try {
+    return invoke()
+  } finally {
+    nextHeaders = previous
+  }
+}
+
 type GeneratedRequestPolicy = Pick<
   RequestExtras,
   'skipAuth' | 'skipAuthRefresh' | 'silent' | 'skipRetry' | 'useLogoutCredentials'
@@ -40,8 +54,11 @@ async function requestWithPolicy<T>(
   config: AxiosRequestConfig,
   policy: GeneratedRequestPolicy
 ): Promise<T> {
+  const trace = nextHeaders
+  nextHeaders = undefined
   const requestConfig = {
     ...config,
+    ...(trace ? { headers: { ...config.headers, ...trace } } : {}),
     ...policy,
     rawResponse: true
   } as AxiosRequestConfig & RequestExtras

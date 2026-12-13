@@ -1,3 +1,4 @@
+import { observations } from '../observations'
 import axios, {
   type AxiosError,
   type AxiosInstance,
@@ -37,7 +38,7 @@ export interface ApiClientOptions {
 
 type AppRequestConfig<D = unknown> = AxiosRequestConfig<D> & RequestExtras
 type InternalAppRequestConfig = InternalAxiosRequestConfig &
-  RequestExtras & { responseUnwrapped?: boolean }
+  RequestExtras & { responseUnwrapped?: boolean; koiAttempt?: number; koiParent?: string }
 type ApiEnvelopeResponse = AxiosResponse<ApiResponse<unknown>>
 
 const CSRF_COOKIE_NAME = 'koi_csrf'
@@ -401,6 +402,45 @@ function shouldRetry(error: AxiosError): boolean {
   return error.response === undefined || RETRYABLE_STATUS_CODES.has(status ?? 0)
 }
 
+/** 在重试逻辑之前结束每次尝试。每次请求保留原父跨度，跨来源请求不携带内部追踪头。 */
+function trackAttempts(instance: AxiosInstance, trustedApiOrigin: string | null): void {
+  const active = new WeakMap<object, ReturnType<typeof observations.begin>>()
+  instance.interceptors.request.use((config) => {
+    if (!targetsApiOrigin(config, trustedApiOrigin)) {
+      config.headers.delete(['X-Koi-Trace', 'X-Koi-Parent', 'X-Koi-Attempt'])
+      return config
+    }
+    const ctx = config as InternalAppRequestConfig
+    ctx.koiAttempt = (ctx.koiAttempt ?? 0) + 1
+    ctx.koiParent ??= String(config.headers.get('X-Koi-Parent') ?? '')
+    const span = observations.begin(
+      'http.request',
+      String(config.headers.get('X-Koi-Trace') ?? ''),
+      ctx.koiParent,
+      ctx.koiAttempt
+    )
+    config.headers.set('X-Koi-Parent', span.span)
+    config.headers.set('X-Koi-Attempt', String(ctx.koiAttempt))
+    config.headers.set('X-Koi-Trace', span.id)
+    active.set(config, span)
+    return config
+  })
+  instance.interceptors.response.use(
+    (response) => {
+      active.get(response.config)?.finish()
+      active.delete(response.config)
+      return response
+    },
+    (error: unknown) => {
+      if (axios.isAxiosError(error) && error.config) {
+        active.get(error.config)?.finish(axios.isCancel(error) ? 'cancelled' : 'failed')
+        active.delete(error.config)
+      }
+      return Promise.reject(error)
+    }
+  )
+}
+
 function installRetryPolicy(instance: AxiosInstance, options: ApiClientOptions): void {
   axiosRetry(instance, {
     retries: 2,
@@ -438,6 +478,7 @@ export function createApiClient(baseURL: string, options: ApiClientOptions = {})
     }
   })
   // axios-retry 必须在错误被规范化为 ApiError 之前捕获原始 AxiosError。
+  trackAttempts(instance, trustedApiOrigin)
   installRetryPolicy(instance, options)
   installInterceptors(instance, trustedApiOrigin)
   return instance

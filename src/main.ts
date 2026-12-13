@@ -1,4 +1,5 @@
 import { createApp } from 'vue'
+import { observeRoutes, observations } from '@/core/observations'
 import App from './App.vue'
 import { createAppPinia } from '@/core/store'
 import { createAppRouter } from '@/core/router'
@@ -11,7 +12,10 @@ async function bootstrap(): Promise<void> {
   const app = createApp(App)
 
   app.use(createAppPinia())
-  app.use(createAppRouter())
+  const router = createAppRouter()
+  const startup = observations.begin('startup.mount')
+  app.onUnmount(observeRoutes(router))
+  app.use(router)
 
   // 注意：必须在此之前初始化 Pinia，以便从 AppStore 读取持久化的语言配置。
   const appStore = useAppStore()
@@ -26,6 +30,7 @@ async function bootstrap(): Promise<void> {
   }
 
   app.mount('#app')
+  startup.finish()
 }
 
 void bootstrap()
